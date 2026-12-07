@@ -1,26 +1,30 @@
 # La clé de signature
 
-`patch.jks` signe l'APK. Elle est dans le dépôt exprès, et c'est le seul moyen
-d'avoir des mises à jour qui s'installent.
+L'APK est signé par une clé fixe : Android refuse d'installer une mise à jour
+signée par une autre clé que la version déjà en place. Sans clé fixe, deux APK
+de suite ne s'enchaîneraient jamais.
 
-Android refuse d'installer une mise à jour signée par une autre clé que la
-version déjà en place : il propose alors de désinstaller d'abord, ce qui efface
-le patch et la feuille de gradateurs. Or une construction sans clé fixe en
-fabrique une nouvelle à chaque fois, sur une machine neuve à chaque fois — deux
-APK de suite ne s'enchaînent donc jamais. Avec cette clé, ils s'enchaînent.
+Cette clé **n'est plus dans le dépôt** (il est public : n'importe qui aurait pu
+signer un faux APK accepté comme mise à jour). Elle vit dans les secrets du dépôt
+(`Settings → Secrets and variables → Actions`) :
 
-- fichier : `patch.jks`, format PKCS#12
-- alias : `patch`
-- mot de passe du magasin et de la clé : `patch-regie`
-- valable jusqu'en 2056
+- `PATCH_KEYSTORE_BASE64` : le fichier `.jks` encodé en base 64
+- `PATCH_KEYSTORE_PASSWORD` : son mot de passe (le même pour la clé)
+- alias attendu : `patch`
 
-C'est une clé de signature de développement, volontairement publique : elle sert
-à enchaîner les versions, pas à prouver quoi que ce soit. L'application n'est
-pas sur un store, ne reçoit rien d'autre que la release du dépôt, et n'a aucun
-secret à protéger.
+Le travail `apk` de `.github/workflows/apk.yml` réécrit le fichier au début de la
+construction et s'arrête avec un message clair si les secrets manquent.
 
-Si un jour la clé doit devenir privée, la déposer en secret de dépôt
-(`Settings → Secrets and variables → Actions`) sous forme base 64, la réécrire
-dans un fichier au début du travail `apk` de `.github/workflows/apk.yml`, et
-retirer ce dossier. Attention : changer de clé oblige à désinstaller
-l'application une fois avant de réinstaller.
+## Créer la clé (une fois)
+
+```
+keytool -genkeypair -v -storetype PKCS12 -keystore patch.jks -alias patch \
+  -keyalg RSA -keysize 4096 -validity 11000 -dname "CN=Patch"
+base64 -w0 patch.jks   # à coller dans PATCH_KEYSTORE_BASE64
+```
+
+Garde `patch.jks` et son mot de passe en lieu sûr hors du dépôt : les perdre
+oblige à désinstaller l'application pour installer la suivante.
+
+Changer de clé oblige à désinstaller l'application une fois avant de réinstaller
+(le patch et la feuille de gradateurs sont effacés : les exporter avant).

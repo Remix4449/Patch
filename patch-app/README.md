@@ -50,9 +50,10 @@ Quelques détails qui ont leur importance :
   à une autre application lève une exception. `FournisseurApk.java` est un
   fournisseur minuscule qui ne sert que ce fichier-là — le projet n'ayant pas
   d'AndroidX, il n'a pas de `FileProvider` à sa disposition ;
-- **la clé de signature est dans le dépôt, exprès.** Android refuse une mise à
-  jour signée par une autre clé que la version en place, et une construction sans
-  clé fixe en fabrique une nouvelle à chaque passage. Voir `cle/README.md` ;
+- **la clé de signature est fixe, mais hors du dépôt** (secrets GitHub). Android
+  refuse une mise à jour signée par une autre clé que la version en place, et une
+  construction sans clé fixe en fabrique une nouvelle à chaque passage. Voir
+  `cle/README.md` ;
 - **seul `main` publie la version que le téléphone installe.** Une branche de
   travail publie dans la release `apk-essai`, que l'application ne regarde pas :
   on y prend l'APK à la main pour essayer un correctif. Avant, toute branche

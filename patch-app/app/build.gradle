@@ -24,17 +24,21 @@ android {
     }
 
     /*
-     * Clé fixe, versionnée avec le code : voir cle/README.md. Sans elle, chaque
-     * machine de construction en fabrique une nouvelle, et Android refuse
-     * d'installer une mise à jour signée par une autre clé que la version en
-     * place — les mises à jour automatiques n'auraient nulle part où aller.
+     * Clé fixe, gardée hors du dépôt : voir cle/README.md. La CI l'écrit depuis
+     * le secret PATCH_KEYSTORE_BASE64 et passe son chemin et ses mots de passe
+     * par variables d'environnement. Sans elles (construction sur ton PC), Gradle
+     * signe avec sa clé de debug locale : l'APK s'installe, mais ne remplace pas
+     * la version de la release.
      */
+    def cle = System.getenv('PATCH_KEYSTORE')
     signingConfigs {
-        debug {
-            storeFile file('../cle/patch.jks')
-            storePassword 'patch-regie'
-            keyAlias 'patch'
-            keyPassword 'patch-regie'
+        if (cle) {
+            debug {
+                storeFile file(cle)
+                storePassword System.getenv('PATCH_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('PATCH_KEY_ALIAS') ?: 'patch'
+                keyPassword System.getenv('PATCH_KEY_PASSWORD') ?: System.getenv('PATCH_KEYSTORE_PASSWORD')
+            }
         }
     }
 
