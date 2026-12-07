@@ -1742,7 +1742,7 @@ function vParc(){
   pdf.onclick = () => { toucher(); exporterSalle(); };
   b.append(pdf, bs);
   d.append(b);
-  if(ouvert) d.append(carteSalle());
+  if(ouvert) d.append(carteSalle(), carteWeb());
   d.append(grille(CATS, false, "var(--proj)"));
   return d;
 }
@@ -2298,8 +2298,74 @@ const INV = {
     if(Array.isArray(sauv[k])) INV[k].liste.splice(0, INV[k].liste.length, ...sauv[k]);
   });
 })();
-const sauverInv = () => ecrireLocal(CLE_INV,
-  { proj:PROJECTEURS, mach:MACHINERIE, haut:HAUTEURS, div:DIVERS });
+const sauverInv = () => {
+  ecrireLocal(CLE_INV, { proj:PROJECTEURS, mach:MACHINERIE, haut:HAUTEURS, div:DIVERS });
+  pageWebPlus();
+};
+
+/* ------------------------- page web privée -------------------------------- */
+/* Le parc et les prêts partent vers une page web réservée au propriétaire du
+   téléphone (Worker Cloudflare derrière Cloudflare Access). Rien ne part tant
+   que l'adresse et le jeton de service ne sont pas saisis dans « Ma salle » :
+   les autres téléphones qui reçoivent l'APK n'envoient jamais rien. */
+const CLE_WEB = "pageweb.v1";
+const WEB = Object.assign({ adresse:"", id:"", secret:"" }, lireLocal(CLE_WEB, {}));
+const webPret = () => !!(WEB.adresse && WEB.id && WEB.secret && NET.natif);
+function pageWebCorps(){
+  const prets = typeof logTout === "function"
+    ? logTout().filter(x => x.type === "pret" && !x.supprime) : [];
+  return JSON.stringify({ format:"patch-web", version:1, envoye:new Date().toISOString(),
+    salle:SALLE.nom || "", parc:{ proj:PROJECTEURS, mach:MACHINERIE, haut:HAUTEURS, div:DIVERS }, prets });
+}
+let WEB_MINUTE = null;
+function pageWebEnvoyer(){
+  clearTimeout(WEB_MINUTE); WEB_MINUTE = null;
+  if(webPret()) NET.web.envoyer(WEB.adresse, WEB.id, WEB.secret, pageWebCorps());
+}
+/* Une rafale de modifications ne fait qu'un envoi, 5 s après la dernière. */
+function pageWebPlus(){
+  if(!webPret()) return;
+  clearTimeout(WEB_MINUTE);
+  WEB_MINUTE = setTimeout(pageWebEnvoyer, 5000);
+}
+setTimeout(pageWebEnvoyer, 8000);   // au lancement, la page rattrape le téléphone
+function webLigne(){
+  const e = NET.web.etat();
+  if(!webPret()) return "Non configurée : rien n'est envoyé.";
+  if(e.etat === "envoi") return "Envoi en cours…";
+  if(e.etat === "erreur") return "Échec : " + e.message + ".";
+  if(e.quand) return "Envoyé à " + new Date(e.quand).toLocaleTimeString("fr-FR", { hour:"2-digit", minute:"2-digit" }) + ".";
+  return "Prête : envoi automatique à chaque modification.";
+}
+function carteWeb(){
+  const c = el("div", "card salle");
+  c.innerHTML = `<h4>Page web privée</h4>
+    <p class="muted">Envoie le parc et les prêts vers votre page protégée par Cloudflare Access.
+      Laissez vide si vous n'en avez pas.</p>
+    <div class="f"><label for="web-adr">Adresse de la page</label>
+      <input id="web-adr" value="${esc(WEB.adresse)}" placeholder="parc.mondomaine.fr" autocomplete="off" autocapitalize="off"></div>
+    <div class="f"><label for="web-id">Client ID du jeton de service</label>
+      <input id="web-id" value="${esc(WEB.id)}" placeholder="xxxx.access" autocomplete="off" autocapitalize="off"></div>
+    <div class="f"><label for="web-sec">Client Secret</label>
+      <input id="web-sec" type="password" value="${esc(WEB.secret)}" autocomplete="off" autocapitalize="off"></div>`;
+  ["adr:adresse", "id:id", "sec:secret"].forEach(x => {
+    const [i, k] = x.split(":");
+    $("#web-" + i, c).addEventListener("change", e => { WEB[k] = e.target.value.trim(); ecrireLocal(CLE_WEB, WEB); });
+  });
+  const msg = el("p", "muted", esc(webLigne()));
+  const b = el("button", null, "Envoyer maintenant");
+  b.onclick = () => {
+    toucher();
+    if(!webPret()){ msg.textContent = NET.natif ? "Remplissez les trois champs." : "Seulement dans l'application."; return; }
+    pageWebEnvoyer();
+    let n = 0;
+    const suivre = () => { msg.textContent = webLigne(); if(NET.web.etat().etat === "envoi" && n++ < 60) setTimeout(suivre, 500); };
+    setTimeout(suivre, 300);
+  };
+  const r = el("div", "tri"); r.append(b);
+  c.append(r, msg);
+  return c;
+}
 
 /* La bibliothèque de modes se garnit après : elle suit l'inventaire en place,
    pas celui livré avec l'APK. */

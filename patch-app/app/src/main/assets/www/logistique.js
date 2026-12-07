@@ -45,7 +45,10 @@ function dedoublonner(t){
   return n;
 }
 const logVivants = () => logTout().filter(x => !x.supprime);
-const sauverLog = () => ecrireLocal(CLE_LOG, { version:1, elements:logTout() });
+const sauverLog = () => {
+  ecrireLocal(CLE_LOG, { version:1, elements:logTout() });
+  if(typeof pageWebPlus === "function") pageWebPlus();
+};
 const logId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
 const LOG_TYPES = {

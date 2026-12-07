@@ -130,6 +130,19 @@ const NET = {
      repos, verification, ajour, disponible, telechargement, pret,
      autorisation, erreur — plus « demo » hors application, où il n'y a rien à
      mettre à jour. La vérification part toute seule au lancement. */
+  /* Page web privée : envoi du parc et des prêts au Worker derrière
+     Cloudflare Access. etat() renvoie { etat:repos|envoi|ok|erreur, message, quand }. */
+  web: {
+    envoyer(adresse, id, secret, corps){
+      if(!PONT || !PONT.webEnvoyer) return false;
+      try { PONT.webEnvoyer(adresse, id, secret, corps); return true; } catch(e){ return false; }
+    },
+    etat(){
+      if(!PONT || !PONT.webEtat) return { etat:"demo", message:"", quand:0 };
+      try { return JSON.parse(PONT.webEtat()); } catch(e){ return { etat:"erreur", message:"pont", quand:0 }; }
+    }
+  },
+
   maj: {
     suivre(cb){
       if(!PONT) return sonder(() => ({ phase:"demo", installe:0, nomInstalle:"navigateur",
