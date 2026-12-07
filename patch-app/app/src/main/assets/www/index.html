@@ -1618,6 +1618,7 @@ function home(){
       <button class="badge" id="etat-res" aria-label="État du réseau">hors réseau</button></div>
     <label class="sbar">${ic("search")}
       <input id="q" value="${esc(S.q)}" placeholder="Chercher : dmx, palan, L201, IP…" autocomplete="off"></label>
+    <div id="cle-zone"></div>
     <div id="maj-zone"></div>`;
   const badge = d.querySelector("#etat-res");
   if(badge) badge.onclick = () => { toucher(); go({ v:"net" }); };
@@ -8192,6 +8193,75 @@ function vDist(){
   return d;
 }
 
+/* ------------------------- changement de clé ---------------------------- */
+/* Décembre 2026 : la clé qui signe l'APK change (l'ancienne était publique).
+   Android refuse une mise à jour signée par une autre clé : il faut désinstaller
+   puis réinstaller une fois, ce qui efface tout ce que le téléphone garde. Ce
+   bandeau fait sauvegarder toutes les données avant, et les restaurer après.
+   Il disparaît quand on appuie sur « Compris » ; à retirer dans quelques mois. */
+const CLE_AVIS = "avis.changementCle.v1";
+function sauvegardeComplete(){
+  const donnees = {};
+  for(let i = 0; i < localStorage.length; i++){
+    const k = localStorage.key(i);
+    if(k !== CLE_AVIS) donnees[k] = localStorage.getItem(k);
+  }
+  return JSON.stringify({ format:"patch-sauvegarde", version:1, exporte:new Date().toISOString(), donnees });
+}
+function restaurerComplete(texte){
+  let o;
+  try { o = JSON.parse(texte); } catch(e){ return "ce n'est pas un fichier de sauvegarde Patch"; }
+  if(!o || o.format !== "patch-sauvegarde" || !o.donnees || typeof o.donnees !== "object")
+    return "ce n'est pas un fichier de sauvegarde Patch";
+  try {
+    Object.entries(o.donnees).forEach(([k, v]) => { if(typeof v === "string") localStorage.setItem(k, v); });
+  } catch(e){ return "mémoire du téléphone pleine"; }
+  return "";
+}
+function bandeauCle(msg){
+  const jourJ = new Date().toISOString().slice(0, 10);
+  return `<div class="maj"><div class="g"><b>Important : sauvegarde tes données</b>
+    <span>La prochaine mise à jour change la signature de l'app. Android demandera de désinstaller
+      Patch puis de le réinstaller, ce qui efface le patch, le parc et l'agenda. Appuie sur
+      « Sauvegarder » maintenant, puis sur « Restaurer » après la réinstallation.${
+      msg ? `<br><b>${esc(msg)}</b>` : ""}</span>
+    <div class="ff" style="margin-top:8px;gap:8px;display:flex;flex-wrap:wrap">
+      <button data-cle="sauver">Sauvegarder</button>
+      <button data-cle="restaurer">Restaurer</button>
+      <button data-cle="compris">Compris</button></div></div></div>`;
+}
+let CLE_MSG = "";
+function peindreCle(){
+  const zone = $("#cle-zone");
+  if(!zone) return;
+  let vu = null;
+  try { vu = localStorage.getItem(CLE_AVIS); } catch(e){ }
+  if(vu){ zone.innerHTML = ""; return; }
+  zone.innerHTML = bandeauCle(CLE_MSG);
+  const dire = t => { CLE_MSG = t; peindreCle(); };
+  zone.querySelectorAll("[data-cle]").forEach(b => b.onclick = () => {
+    toucher();
+    const quoi = b.dataset.cle;
+    if(quoi === "sauver"){
+      const nom = "patch-sauvegarde-" + new Date().toISOString().slice(0, 10) + ".json";
+      NET.fichier.enregistrer(nom, "application/json", sauvegardeComplete(),
+        r => dire(r && r.erreur ? (r.erreur === "annulé" ? "" : "Échec : " + r.erreur + ".")
+                                : "Sauvegarde enregistrée : garde ce fichier jusqu'à la réinstallation."));
+    } else if(quoi === "restaurer"){
+      NET.fichier.ouvrir(r => {
+        if(r.erreur){ if(r.erreur !== "annulé") dire("Échec : " + r.erreur + "."); return; }
+        const err = restaurerComplete(r.texte || "");
+        if(err){ dire("Restauration impossible : " + err + "."); return; }
+        try { localStorage.setItem(CLE_AVIS, new Date().toISOString()); } catch(e){ }
+        location.reload();
+      });
+    } else {
+      try { localStorage.setItem(CLE_AVIS, new Date().toISOString()); } catch(e){ }
+      CLE_MSG = ""; peindreCle();
+    }
+  });
+}
+
 /* ----------------------------- mise à jour ------------------------------ */
 /* L'application se compare à la version publiée dans la release du dépôt. Le
    natif vérifie tout seul au lancement et télécharge dans la foulée ; il reste
@@ -8396,6 +8466,7 @@ function render(){
   document.querySelectorAll(".tb").forEach(b => b.setAttribute("aria-current", b.dataset.t === t ? "true" : "false"));
   document.body.classList.toggle("patch-plein", VUES_PATCH.includes(r.v));
   peindreMaj();          // le rendu a jeté le bandeau : on le repose s'il a lieu d'être
+  peindreCle();
   peindreReseau();
 }
 /* Chaque onglet ouvre sa famille, pas son premier élément : « Outils » tombait

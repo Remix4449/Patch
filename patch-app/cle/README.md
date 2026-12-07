@@ -15,6 +15,18 @@ signer un faux APK accepté comme mise à jour). Elle vit dans les secrets du d�
 Le travail `apk` de `.github/workflows/apk.yml` réécrit le fichier au début de la
 construction et s'arrête avec un message clair si les secrets manquent.
 
+## Transition (décembre 2026)
+
+Tant que les secrets ne sont pas renseignés, la CI signe encore avec l'ancienne
+clé publique (`ancienne-cle-publique.jks`, mot de passe `patch-regie`, déjà
+publique dans l'historique). Cette version « pont » s'installe par-dessus
+l'actuelle et affiche sur l'accueil un bandeau « Sauvegarder / Restaurer ».
+
+1. Laisser le temps aux téléphones de recevoir la version pont et de sauvegarder.
+2. Créer la nouvelle clé et renseigner les secrets (ci-dessous).
+3. Une fois tout le monde passé à la nouvelle clé : supprimer
+   `ancienne-cle-publique.jks`, le repli du workflow et le bandeau (`CLE_AVIS`).
+
 ## Créer la clé (une fois)
 
 ```
