@@ -1,0 +1,51 @@
+# Déploie la page web privée (web-prive/worker.js) sur Cloudflare.
+# À régler une fois dans GitHub (Settings > Secrets and variables > Actions) :
+#   secrets CLOUDFLARE_API_TOKEN et CLOUDFLARE_ACCOUNT_ID, variable PAGE_DOMAINE
+#   (ex. parc.mondomaine.fr). Sans eux, rien n'est déployé.
+name: Page web privée
+on:
+  push:
+    branches: [main]
+    paths: ["web-prive/**", ".github/workflows/page-web.yml"]
+  workflow_dispatch:
+jobs:
+  deployer:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      DOMAINE: ${{ vars.PAGE_DOMAINE }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Réglages présents ?
+        id: ok
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ] || [ -z "$DOMAINE" ]; then
+            echo "Secrets ou variable PAGE_DOMAINE absents : rien à déployer."; echo "go=0" >> "$GITHUB_OUTPUT"
+          else echo "go=1" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/setup-node@v4
+        if: steps.ok.outputs.go == '1'
+        with: { node-version: 20 }
+      - name: Déployer
+        if: steps.ok.outputs.go == '1'
+        working-directory: web-prive
+        run: |
+          set -e
+          W="npx --yes wrangler@4"
+          trouver() { $W kv namespace list 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const l=JSON.parse(s.slice(s.indexOf("[")));const n=l.find(x=>x.title==="patch-page-web");console.log(n?n.id:"")})'; }
+          ID=$(trouver)
+          if [ -z "$ID" ]; then $W kv namespace create patch-page-web; ID=$(trouver); fi
+          [ -n "$ID" ] || { echo "Espace KV introuvable"; exit 1; }
+          cat > wrangler.toml <<TOML
+          name = "patch-page-web"
+          main = "worker.js"
+          compatibility_date = "2026-11-01"
+          workers_dev = false
+          preview_urls = false
+          routes = [{ pattern = "$DOMAINE", custom_domain = true }]
+          [[kv_namespaces]]
+          binding = "DONNEES"
+          id = "$ID"
+          TOML
+          sed -i 's/^ *//' wrangler.toml
+          $W deploy

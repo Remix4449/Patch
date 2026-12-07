@@ -27,6 +27,7 @@ public class Regie {
     private final Ndi ndi;
     private final NdiFlux flux = new NdiFlux();
     private final Maj maj;
+    private final PageWeb pageWeb = new PageWeb();
 
     private volatile String proto = "Art-Net";
     private volatile int univers = 1;
@@ -511,6 +512,16 @@ public class Regie {
 
     @JavascriptInterface
     public String majEtat() { return maj.etat(); }
+
+    /* ----------------------- page web privée (Access) ------------------- */
+
+    @JavascriptInterface
+    public void webEnvoyer(String adresse, String id, String secret, String corps) {
+        pageWeb.envoyer(adresse, id, secret, corps);
+    }
+
+    @JavascriptInterface
+    public String webEtat() { return pageWeb.etat(); }
 
     /* ------------------------- impression et GDTF ----------------------- */
 
