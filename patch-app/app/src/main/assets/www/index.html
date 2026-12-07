@@ -2320,7 +2320,38 @@ function pageWebCorps(){
 let WEB_MINUTE = null;
 function pageWebEnvoyer(){
   clearTimeout(WEB_MINUTE); WEB_MINUTE = null;
-  if(webPret()) NET.web.envoyer(WEB.adresse, WEB.id, WEB.secret, pageWebCorps());
+  if(!webPret() || !NET.web.envoyer(WEB.adresse, WEB.id, WEB.secret, pageWebCorps())) return;
+  let n = 0;
+  const suivre = () => {
+    const e = NET.web.etat();
+    if(e.etat === "envoi" && n++ < 80){ setTimeout(suivre, 500); return; }
+    if(e.etat === "ok" && e.reponse) webModifs(e.reponse);
+  };
+  setTimeout(suivre, 500);
+}
+/* Les prêts ajoutés ou rendus sur la page web reviennent dans la réponse :
+   ils entrent dans la logistique (et l'agenda du téléphone), puis l'envoi
+   suivant les confirme à la page, qui les oublie. Une fiche retouchée ici
+   depuis (maj plus récent) l'emporte. */
+function webModifs(texte){
+  let r; try { r = JSON.parse(texte); } catch(e){ return; }
+  const ms = Array.isArray(r && r.modifs) ? r.modifs : [];
+  if(!ms.length || typeof logTout !== "function") return;
+  const tout = logTout();
+  let n = 0;
+  ms.forEach(m => {
+    if(!m || !m.id || m.type !== "pret") return;
+    const i = tout.findIndex(x => x.id === m.id);
+    if(i >= 0 && (tout[i].maj || 0) >= m.maj) return;
+    const o = Object.assign({}, i >= 0 ? tout[i] : {}, m);
+    if(!m.fait) delete o.fait;
+    try { if(typeof pousserTel === "function") pousserTel(o); } catch(e){}
+    if(i < 0) tout.push(o); else tout[i] = o;
+    n++;
+  });
+  if(!n) return;
+  sauverLog();                       // relance un envoi : la page voit que c'est pris
+  if(S.route && S.route.v === "log" && typeof render === "function") render();
 }
 /* Une rafale de modifications ne fait qu'un envoi, 5 s après la dernière. */
 function pageWebPlus(){
@@ -2329,6 +2360,7 @@ function pageWebPlus(){
   WEB_MINUTE = setTimeout(pageWebEnvoyer, 5000);
 }
 setTimeout(pageWebEnvoyer, 8000);   // au lancement, la page rattrape le téléphone
+setInterval(() => { if(webPret() && !WEB_MINUTE) pageWebEnvoyer(); }, 120000);   // et ramène ce qui a été fait sur la page
 function webLigne(){
   const e = NET.web.etat();
   if(!webPret()) return "Non configurée : rien n'est envoyé.";
