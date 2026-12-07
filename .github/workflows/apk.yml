@@ -115,7 +115,13 @@ jobs:
           if [ "${GITHUB_REF_NAME}" = "main" ]; then
             TAG=apk
             TITRE="Patch — dernière version"
-            NOTE="Application Patch — inventaire régie, version 1.0.${{ github.run_number }}.
+            NOTE="⚠️ Décembre 2026 : la signature de l'application change. Avant la mise à jour
+          suivante, ouvre Patch et appuie sur « Sauvegarder » dans le bandeau de l'accueil.
+          Si Android refuse d'installer une mise à jour (« application non installée » ou
+          « conflit avec un package existant ») : désinstalle Patch, réinstalle-le depuis cette
+          page, puis appuie sur « Restaurer » et choisis ton fichier patch-sauvegarde.
+
+          Application Patch — inventaire régie, version 1.0.${{ github.run_number }}.
           Une application déjà installée se met à jour toute seule : elle regarde
           cette release à chaque lancement, rapatrie l'APK, et propose l'installation.
           Première installation : télécharger patch-regie.apk depuis ce téléphone,
