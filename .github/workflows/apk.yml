@@ -59,8 +59,13 @@ jobs:
           PATCH_KEYSTORE_BASE64: ${{ secrets.PATCH_KEYSTORE_BASE64 }}
         run: |
           if [ -z "$PATCH_KEYSTORE_BASE64" ]; then
-            echo "::error::Ajoute les secrets PATCH_KEYSTORE_BASE64 et PATCH_KEYSTORE_PASSWORD (voir patch-app/cle/README.md)."
-            exit 1
+            # Transition : tant que la nouvelle clé n'est pas dans les secrets, on signe
+            # encore avec l'ancienne clé publique. Cette version « pont » s'installe par-dessus
+            # l'actuelle et fait sauvegarder les données avant le changement de clé.
+            echo "::warning::Secrets PATCH_KEYSTORE_* absents : signature avec l'ancienne clé publique (transition, voir patch-app/cle/README.md)."
+            echo "PATCH_KEYSTORE=$GITHUB_WORKSPACE/patch-app/cle/ancienne-cle-publique.jks" >> "$GITHUB_ENV"
+            echo "PATCH_KEYSTORE_PASSWORD=patch-regie" >> "$GITHUB_ENV"
+            exit 0
           fi
           echo "$PATCH_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/patch.jks"
           echo "PATCH_KEYSTORE=$RUNNER_TEMP/patch.jks" >> "$GITHUB_ENV"
@@ -68,7 +73,7 @@ jobs:
       - name: Construire l'APK
         working-directory: patch-app
         env:
-          PATCH_KEYSTORE_PASSWORD: ${{ secrets.PATCH_KEYSTORE_PASSWORD }}
+          PATCH_KEYSTORE_PASSWORD: ${{ secrets.PATCH_KEYSTORE_PASSWORD || env.PATCH_KEYSTORE_PASSWORD }}
         run: |
           gradle --no-daemon assembleDebug \
             -PversionCode=${{ github.run_number }} \
@@ -110,7 +115,13 @@ jobs:
           if [ "${GITHUB_REF_NAME}" = "main" ]; then
             TAG=apk
             TITRE="Patch — dernière version"
-            NOTE="Application Patch — inventaire régie, version 1.0.${{ github.run_number }}.
+            NOTE="⚠️ Décembre 2026 : la signature de l'application change. Avant la mise à jour
+          suivante, ouvre Patch et appuie sur « Sauvegarder » dans le bandeau de l'accueil.
+          Si Android refuse d'installer une mise à jour (« application non installée » ou
+          « conflit avec un package existant ») : désinstalle Patch, réinstalle-le depuis cette
+          page, puis appuie sur « Restaurer » et choisis ton fichier patch-sauvegarde.
+
+          Application Patch — inventaire régie, version 1.0.${{ github.run_number }}.
           Une application déjà installée se met à jour toute seule : elle regarde
           cette release à chaque lancement, rapatrie l'APK, et propose l'installation.
           Première installation : télécharger patch-regie.apk depuis ce téléphone,
