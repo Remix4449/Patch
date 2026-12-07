@@ -11,6 +11,12 @@ export default {
     if (!req.headers.get("cf-access-jwt-assertion"))
       return new Response("Accès réservé.", { status: 403 });
     const url = new URL(req.url);
+    const json = (o, st) => new Response(JSON.stringify(o), { status: st || 200,
+      headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+    const lire = async k => { try { return JSON.parse(await env.DONNEES.get(k) || "null"); } catch (e) { return null; } };
+
+    /* Le téléphone envoie tout ; la réponse lui rend les prêts faits sur la
+       page qu'il n'a pas encore pris. Ceux qu'il renvoie à jour sont oubliés. */
     if (url.pathname === "/api/envoi" && req.method === "POST") {
       const t = await req.text();
       if (t.length > MAX) return new Response("Trop gros", { status: 413 });
@@ -19,11 +25,36 @@ export default {
       if (!o || o.format !== "patch-web") return new Response("Format inconnu", { status: 400 });
       o.recu = new Date().toISOString();
       await env.DONNEES.put("dernier", JSON.stringify(o));
-      return Response.json({ ok: true });
+      const pris = new Map((o.prets || []).map(x => [x.id, x.maj || 0]));
+      const modifs = ((await lire("modifs")) || []).filter(m => !(pris.get(m.id) >= m.maj));
+      await env.DONNEES.put("modifs", JSON.stringify(modifs));
+      return json({ ok: true, modifs });
     }
-    if (url.pathname === "/api/donnees")
-      return new Response(await env.DONNEES.get("dernier") || "{}", {
-        headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+
+    /* Un prêt ajouté, modifié ou rendu depuis la page. */
+    if (url.pathname === "/api/pret" && req.method === "POST") {
+      let p;
+      try { p = JSON.parse(await req.text()); } catch (e) { return json({ erreur: "JSON invalide" }, 400); }
+      const modifs = (await lire("modifs")) || [];
+      const base = ((await lire("dernier")) || {}).prets || [];
+      const avant = (p.id && (modifs.find(m => m.id === p.id) || base.find(x => x.id === p.id))) || {};
+      const o = { ...avant, type: "pret", maj: Date.now() };
+      o.id = avant.id || "w" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      ["titre", "sens", "tiers", "debut", "fin", "spectacle", "note"].forEach(k => {
+        if (typeof p[k] === "string") { if (p[k].trim()) o[k] = p[k].trim().slice(0, 300); else delete o[k]; }
+      });
+      if (typeof p.fait === "boolean") { if (p.fait) o.fait = true; else delete o.fait; }
+      if (!o.titre || !o.tiers) return json({ erreur: "Matériel et Qui sont obligatoires" }, 400);
+      if (o.debut && o.fin && o.fin < o.debut) return json({ erreur: "Retour avant la sortie" }, 400);
+      await env.DONNEES.put("modifs", JSON.stringify(modifs.filter(m => m.id !== o.id).concat(o)));
+      return json({ ok: true, pret: o });
+    }
+
+    if (url.pathname === "/api/donnees") {
+      const d = (await lire("dernier")) || {};
+      d.modifs = (await lire("modifs")) || [];
+      return json(d);
+    }
     if (url.pathname === "/")
       return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8",
         "cache-control": "no-store", "x-robots-tag": "noindex" } });
@@ -55,13 +86,19 @@ main{max-width:1100px;margin:0 auto;padding:16px 20px 40px}
 h2{font-size:15px;margin:22px 0 6px}
 table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:7px 8px;border-bottom:1px solid var(--b);vertical-align:top}
 th{font-weight:600;color:var(--m);font-size:13px}.r{color:var(--r)}.v{color:var(--v)}
+.bt{font:inherit;font-size:13px;padding:4px 10px;border:1px solid var(--b);background:var(--c);color:var(--t);border-radius:6px;cursor:pointer}
+.bt.pr{background:var(--a);border-color:var(--a);color:#fff}.att{font-size:12px;color:var(--a)}
+form.f{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;padding:14px;margin:0 0 16px;border:1px solid var(--b);border-radius:10px;background:var(--c)}
+form.f label{display:flex;flex-direction:column;gap:3px;font-size:13px;color:var(--m)}
+form.f input,form.f select{font:inherit;padding:8px;border:1px solid var(--b);border-radius:6px;background:var(--f);color:var(--t)}
+form.f .ac{grid-column:1/-1;display:flex;gap:8px;align-items:center}
 input[type=search]{font:inherit;padding:9px 12px;width:100%;max-width:380px;border:1px solid var(--b);border-radius:8px;background:var(--c);color:var(--t)}
 </style></head><body>
 <header><h1>Parc et prêts <small id="s"></small></h1>
 <nav><button data-v="prets" class="on">Prêts</button> <button data-v="parc">Parc</button></nav></header>
 <main id="z"><p class="m">Chargement…</p></main>
 <script>
-let D = {}, V = "prets", M = new Date(), Q = "";
+let D = {}, V = "prets", M = new Date(), Q = "", F = null, ERR = "";
 M.setDate(1);
 const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const iso = d => d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0") + "-" + String(d.getDate()).padStart(2,"0");
@@ -70,12 +107,39 @@ const emprunt = x => /^emprunt/i.test(x.sens || "");
 const qui = x => (emprunt(x) ? "Emprunté à " : "Prêté à ") + (x.tiers || "?");
 const z = document.getElementById("z");
 
+/* Les prêts du téléphone, plus ceux faits ici qu'il n'a pas encore repris. */
+function tousPrets(){
+  const m = new Map((D.prets || []).map(x => [x.id, x]));
+  (D.modifs || []).forEach(x => { const a = m.get(x.id); if(!a || (a.maj || 0) < x.maj) m.set(x.id, Object.assign({}, x, { attente:true })); });
+  return [...m.values()];
+}
+function formulaire(){
+  const x = F.x || {}, v = k => esc(x[k] || "");
+  return '<form class="f" id="fp"><label>Matériel *<input name="titre" required value="' + v("titre") + '" placeholder="2x 613sx, 4x F1"></label>'
+    + '<label>Sens<select name="sens"><option>Prêté à</option><option' + (emprunt(x) ? " selected" : "") + '>Emprunté à</option></select></label>'
+    + '<label>Qui *<input name="tiers" required value="' + v("tiers") + '" placeholder="Théâtre, compagnie"></label>'
+    + '<label>Sortie<input type="date" name="debut" value="' + v("debut") + '"></label>'
+    + '<label>Retour<input type="date" name="fin" value="' + v("fin") + '"></label>'
+    + '<label>Spectacle<input name="spectacle" value="' + v("spectacle") + '"></label>'
+    + '<div class="ac"><button class="bt pr">' + (x.id ? "Enregistrer" : "Ajouter le prêt") + '</button><button type="button" class="bt" id="fa">Annuler</button>'
+    + (ERR ? '<span class="r">' + esc(ERR) + '</span>' : "") + '</div></form>';
+}
+function envoyer(o){
+  ERR = "";
+  return fetch("/api/pret", { method:"POST", headers:{ "content-type":"application/json" }, body:JSON.stringify(o) })
+    .then(r => r.json()).then(r => {
+      if(r.erreur){ ERR = r.erreur; rendre(); return; }
+      D.modifs = (D.modifs || []).filter(m => m.id !== r.pret.id).concat(r.pret);
+      F = null; rendre();
+    }).catch(() => { ERR = "Envoi impossible"; rendre(); });
+}
 function prets(){
-  const P = D.prets || [], auj = iso(new Date());
+  const P = tousPrets(), auj = iso(new Date());
   const an = M.getFullYear(), mo = M.getMonth();
   const d0 = new Date(an, mo, 1), dec = (d0.getDay() + 6) % 7, debut = new Date(an, mo, 1 - dec);
   const fin = new Date(an, mo + 1, 0), n = Math.ceil((dec + fin.getDate()) / 7) * 7;
-  let h = '<div class="nv"><button id="pr">◀</button><b>' + d0.toLocaleDateString("fr-FR", { month:"long", year:"numeric" })
+  let h = F ? formulaire() : '<p><button class="bt pr" id="np">+ Nouveau prêt</button></p>';
+  h += '<div class="nv"><button id="pr">◀</button><b>' + d0.toLocaleDateString("fr-FR", { month:"long", year:"numeric" })
     + '</b><button id="ac">Aujourd\\'hui</button><button id="sv">▶</button></div><div class="g">'
     + ["lun","mar","mer","jeu","ven","sam","dim"].map(j => '<div class="e">' + j + '</div>').join("");
   for(let i = 0; i < n; i++){
@@ -94,16 +158,38 @@ function prets(){
     let l = P.filter(f).sort((a, b) => (a.debut || "9").localeCompare(b.debut || "9"));
     if(t === "Rendus") l = l.reverse().slice(0, 20);
     if(!l.length) return;
-    h += '<h2>' + t + ' (' + l.length + ')</h2><table><tr><th>Matériel</th><th>Qui</th><th>Sortie</th><th>Retour</th><th>Spectacle / note</th></tr>'
+    h += '<h2>' + t + ' (' + l.length + ')</h2><table><tr><th>Matériel</th><th>Qui</th><th>Sortie</th><th>Retour</th><th>Spectacle / note</th><th></th></tr>'
       + l.map(x => '<tr><td>' + esc(x.titre) + '</td><td>' + esc(qui(x)) + '</td><td>' + jr(x.debut) + '</td><td class="'
       + (t === "En retard" ? "r" : t === "Rendus" ? "v" : "") + '">' + jr(x.fin) + '</td><td class="m">'
-      + esc([x.spectacle, x.lieu, x.note].filter(Boolean).join(" · ")) + '</td></tr>').join("") + '</table>';
+      + esc([x.spectacle, x.lieu, x.note].filter(Boolean).join(" · "))
+      + (x.attente ? ' <span class="att">en attente du téléphone</span>' : "") + '</td><td style="white-space:nowrap">'
+      + (x.fait ? '<button class="bt" data-a="remettre" data-id="' + esc(x.id) + '">Pas rendu</button>'
+                : '<button class="bt pr" data-a="rendu" data-id="' + esc(x.id) + '">Rendu</button>')
+      + ' <button class="bt" data-a="modif" data-id="' + esc(x.id) + '">Modifier</button></td></tr>').join("") + '</table>';
   });
   if(!P.length) h += '<p class="m">Aucun prêt reçu du téléphone.</p>';
   z.innerHTML = h;
   document.getElementById("pr").onclick = () => { M.setMonth(M.getMonth() - 1); rendre(); };
   document.getElementById("sv").onclick = () => { M.setMonth(M.getMonth() + 1); rendre(); };
   document.getElementById("ac").onclick = () => { M = new Date(); M.setDate(1); rendre(); };
+  const np = document.getElementById("np");
+  if(np) np.onclick = () => { F = { x:{} }; ERR = ""; rendre(); };
+  const fp = document.getElementById("fp");
+  if(fp){
+    document.getElementById("fa").onclick = () => { F = null; ERR = ""; rendre(); };
+    fp.onsubmit = e => {
+      e.preventDefault();
+      const o = Object.fromEntries(new FormData(fp));
+      if(F.x.id) o.id = F.x.id;
+      envoyer(o);
+    };
+  }
+  z.querySelectorAll("button[data-a]").forEach(b => b.onclick = () => {
+    const x = P.find(y => y.id === b.dataset.id);
+    if(!x) return;
+    if(b.dataset.a === "modif"){ F = { x }; ERR = ""; rendre(); window.scrollTo(0, 0); return; }
+    envoyer({ id:x.id, fait:b.dataset.a === "rendu", fin:b.dataset.a === "rendu" && !x.fin ? iso(new Date()) : undefined });
+  });
 }
 
 const COL = {
