@@ -3834,9 +3834,14 @@ const rienG = () => gradas().length
   : "Aucun gradateur : touchez « Relever » en bas.";
 const comptesG = () => pl(listesG(), "gradateur");
 
+/* Ordre de la liste : par circuit croissant (« 12 » avant « 101 »), à
+   circuit égal par gradateur ; les gradateurs gardés sans circuit en fin. */
+const cleCircG = n => { const v = parseFloat(circuitGrada(n).replace(",", ".")); return isNaN(v) ? Infinity : v; };
+const ordreG = (a, b) => (cleCircG(a) - cleCircG(b)) || (a - b);
+
 function pileGradas(){
   const tous = gradas();
-  const rangs = tous.filter(visibleG).map(rangG);
+  const rangs = tous.filter(visibleG).sort(ordreG).map(rangG);
 
   const p = pile("Gradateurs", comptesG(), rangs, rienG(), [boutonChoix("g")]);
   p.dataset.pile = "g";
@@ -3851,10 +3856,10 @@ function majRangG(...ns){
   new Set(ns.filter(n => n != null)).forEach(n => {
     const vieux = pile.querySelector(`.rg[data-g="${n}"]`);
     const neuf = visibleG(n) && gradas().includes(n) ? rangG(n) : null;
-    if(vieux && neuf) vieux.replaceWith(neuf);
-    else if(vieux) vieux.remove();
-    else if(neuf){
-      const apres = [...pile.querySelectorAll(".rg[data-g]")].find(r => +r.dataset.g > n);
+    /* Le circuit a pu changer : la rangée refaite reprend sa place dans l'ordre. */
+    if(vieux) vieux.remove();
+    if(neuf){
+      const apres = [...pile.querySelectorAll(".rg[data-g]")].find(r => ordreG(+r.dataset.g, n) > 0);
       if(apres) apres.before(neuf); else pile.append(neuf);
     }
   });
