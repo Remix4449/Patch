@@ -538,6 +538,9 @@ public class Regie {
     public void gdtfStart() { act.choisirGdtf(); }
 
     @JavascriptInterface
+    public void mvrStart() { act.choisirMvr(); }
+
+    @JavascriptInterface
     public String gdtfState() { return act.gdtfJson; }
 
     /* ----------------------- fichiers et agenda ------------------------- */

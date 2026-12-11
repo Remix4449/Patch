@@ -41,6 +41,9 @@ public class MainActivity extends Activity {
     /** Résultat de la dernière lecture GDTF, relu par le pont. */
     public volatile String gdtfJson = "{}";
 
+    /** Le sélecteur en cours lit un MVR (scène d'appareils) plutôt qu'une GDTF. */
+    private volatile boolean lireMvr = false;
+
     /** Échange de fichiers texte (logistique) : état relu par le pont. */
     public volatile String fichierJson = "{}";
     private volatile String aEcrire = null;
@@ -122,7 +125,13 @@ public class MainActivity extends Activity {
     }
 
     /** Sélecteur de fichier pour un GDTF. */
-    public void choisirGdtf() {
+    public void choisirGdtf() { choisirFichierAppareils(false); }
+
+    /** Sélecteur de fichier pour un MVR : même canal de retour que la GDTF. */
+    public void choisirMvr() { choisirFichierAppareils(true); }
+
+    private void choisirFichierAppareils(boolean mvr) {
+        lireMvr = mvr;
         gdtfJson = "{}";
         runOnUiThread(new Runnable() {
             public void run() {
@@ -290,7 +299,9 @@ public class MainActivity extends Activity {
         }
         final Uri uri = data.getData();
         new Thread(new Runnable() {
-            public void run() { gdtfJson = Gdtf.lire(getContentResolver(), uri); }
+            public void run() {
+                gdtfJson = lireMvr ? Mvr.lire(getContentResolver(), uri) : Gdtf.lire(getContentResolver(), uri);
+            }
         }, "gdtf").start();
     }
 

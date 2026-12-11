@@ -67,7 +67,7 @@ public class Gdtf {
         }
     }
 
-    private static String analyser(InputStream in) throws Exception {
+    static String analyser(InputStream in) throws Exception {
         XmlPullParser p = Xml.newPullParser();
         p.setInput(in, null);
 

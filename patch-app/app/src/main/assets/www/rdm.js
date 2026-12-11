@@ -141,6 +141,63 @@ function chevauchements(appareils){
 const groupeRdm = a => (a.via === "RDMnet" ? "N" : "A") + a.univers;
 const libelleGroupe = g => g[0] === "N" ? (g === "N0" ? "RDMnet" : "RDMnet U" + g.slice(1)) : "U" + g.slice(1);
 
+/* ---------------------------- adressage en lot ---------------------------- */
+/* Deux façons de tout adresser d'un coup :
+   - à la suite : les appareils d'un univers, dans l'ordre de la liste, à
+     partir d'une adresse, chacun après le précédent ;
+   - selon le patch : chaque appareil RDM reçoit l'adresse (et le mode, si son
+     empreinte diffère) d'un appareil du patch en cours, du même univers et du
+     même type. Le plan s'affiche avant d'envoyer quoi que ce soit. */
+const motsRdm = s => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "")
+  .split(/[^a-z0-9]+/).filter(m => m.length >= 3);
+
+/* Le mode RDM qui donne `ch` canaux : le mode actuel s'il convient. */
+function modeRdmPour(a, ch){
+  if(a.canaux === ch) return { n:a.mode, canaux:ch, garde:true };
+  const m = (a.listeModes || []).find(x => x.canaux === ch);
+  return m ? { n:m.n, canaux:ch, nom:m.nom } : null;
+}
+
+/* Le plan « selon le patch ». Pour chaque univers, les appareils RDM pris
+   dans l'ordre de leur adresse actuelle reçoivent le meilleur appareil du
+   patch encore libre : même nom de modèle d'abord, puis même empreinte ; à
+   égalité, le plus petit numéro. Sans rien de commun, pas d'association. */
+function planSelonPatch(rdm){
+  const patch = typeof appareils === "function" ? appareils() : [];
+  const pris = new Set(), paires = [], seuls = [];
+  const libelle = x => x.app + (x.mode ? " · " + x.mode : "");
+  const tri = (a, b) => a.univers - b.univers || a.adresse - b.adresse || a.cle.localeCompare(b.cle);
+  rdm.filter(a => a.univers > 0 && a.canaux > 0 && a.lu).sort(tri).forEach(a => {
+    const mr = new Set(motsRdm(a.fabricant + " " + a.modele));
+    let mieux = null, note = 0;
+    patch.forEach(x => {
+      if(x.u !== a.univers || pris.has(x.n)) return;
+      const communs = motsRdm(x.app).filter(m => mr.has(m)).length;
+      const s = communs * 10 + (modeRdmPour(a, x.ch) ? 5 : 0);
+      if(s > note || (s === note && s > 0 && mieux && x.n < mieux.n)){ mieux = x; note = s; }
+    });
+    if(!mieux || note < 10 && !modeRdmPour(a, mieux.ch)){ seuls.push(a); return; }
+    pris.add(mieux.n);
+    const mode = modeRdmPour(a, mieux.ch);
+    paires.push({ a, x:mieux, libelle:libelle(mieux), mode,
+      rien:mode && mode.garde && a.adresse === mieux.adr });
+  });
+  const manquants = patch.filter(x => !pris.has(x.n));
+  return { paires, seuls, manquants };
+}
+
+/* Envoi en file : un réglage à la fois, le mode avant l'adresse. */
+function envoyerReglages(liste, fini){
+  let i = 0;
+  const suivant = () => {
+    if(i >= liste.length){ if(fini) fini(); return; }
+    const [cle, quoi, v] = liste[i++];
+    NET.rdm.regler(cle, quoi, v);
+    setTimeout(suivant, quoi === "mode" ? 600 : 250);
+  };
+  suivant();
+}
+
 function nomRdm(a){ return a.nom || a.modele || (a.lu ? "Appareil sans nom" : "Lecture…"); }
 
 function vRdm(){
@@ -164,7 +221,8 @@ function vRdm(){
   const filtres = el("div", "pills");
   const fiche = el("div");
   const liste = el("div", "rowlist");
-  d.append(filtres, fiche, liste);
+  const lot = el("div", "card lot-rdm");
+  d.append(filtres, lot, fiche, liste);
 
   const net = el("div", "card");
   d.append(net);
@@ -197,7 +255,7 @@ function vRdm(){
     filtres.replaceChildren(...(groupes.length > 1 ? [0, ...groupes].map(u => {
       const b = el("button", "pill", u ? libelleGroupe(u) : "Tous");
       b.setAttribute("aria-pressed", u === filtre ? "true" : "false");
-      b.onclick = () => { filtre = u; sig = ""; peindreListe(e); };
+      b.onclick = () => { filtre = u; sig = ""; peindreListe(e); peindreLot(); };
       return b;
     }) : []));
 
@@ -229,6 +287,86 @@ function vRdm(){
       };
       return b;
     }));
+  };
+
+  /* L'adressage en lot : fermé, deux boutons ; ouvert, le panneau choisi.
+     Le champ « à partir de » n'est pas redessiné pendant la saisie. */
+  let LOT = null, depart = 1, envoi = false;
+  const peindreLot = () => {
+    const f = document.activeElement;
+    if(f && lot.contains(f) && f.tagName === "INPUT") return;
+    const vus = dernier.filter(a => a.univers > 0 && a.canaux > 0 && a.lu);
+    if(!vus.length){ lot.hidden = true; return; }
+    lot.hidden = false;
+    if(!LOT){
+      lot.innerHTML = `<h4>Adresser en lot</h4>
+        <div class="ff"><button class="pill" id="lot-suite" style="padding:12px">À la suite</button>
+          <button class="pill" id="lot-patch" style="padding:12px">Selon le patch</button></div>`;
+      $("#lot-suite", lot).onclick = () => { toucher(); LOT = "suite"; peindreLot(); };
+      $("#lot-patch", lot).onclick = () => { toucher(); LOT = "patch"; peindreLot(); };
+      return;
+    }
+    const bas = `<div class="ff" style="margin-top:12px"><button class="pill" id="lot-go" style="padding:12px"${envoi ? " disabled" : ""}></button>
+      <button class="pill" id="lot-an" style="padding:12px">Fermer</button></div>`;
+    if(LOT === "suite"){
+      const groupes = [...new Set(vus.map(groupeRdm))];
+      const g = filtre || (groupes.length === 1 ? groupes[0] : null);
+      if(!g){
+        lot.innerHTML = `<h4>À la suite</h4><p class="muted">Choisir d'abord un univers dans les pastilles au-dessus.</p>${bas}`;
+        $("#lot-go", lot).hidden = true;
+      } else {
+        const ord = vus.filter(a => groupeRdm(a) === g)
+          .sort((a, b) => a.adresse - b.adresse || a.cle.localeCompare(b.cle));
+        let c = depart;
+        const plan = ord.map(a => { const r = { a, adr:c }; c += a.canaux; return r; });
+        const deborde = c - 1 > 512;
+        lot.innerHTML = `<h4>À la suite · ${esc(libelleGroupe(g))}</h4>
+          <div class="rdm-champ"><div class="f"><label for="lot-dep">À partir de l'adresse</label>
+            <input id="lot-dep" type="number" inputmode="numeric" min="1" max="512" value="${depart}"></div></div>
+          <div class="lot-plan" style="margin-top:10px">${plan.map(p => `<div class="kv"><span>${esc(nomRdm(p.a))}<br><small class="muted">${
+            troisChiffres(p.a.adresse)} · ${p.a.canaux} ch</small></span><b${p.adr + p.a.canaux - 1 > 512 ? ' class="alerte"' : ""}>→ ${troisChiffres(p.adr)}</b></div>`).join("")}</div>
+          ${deborde ? `<p class="alerte">Ça dépasse 512 : partir plus bas ou séparer l'univers.</p>` : ""}${bas}`;
+        $("#lot-dep", lot).onchange = e => { depart = Math.max(1, Math.min(512, +e.target.value || 1)); peindreLot(); };
+        const go = $("#lot-go", lot);
+        go.textContent = envoi ? "Envoi…" : `Adresser ${ord.length} appareil${ord.length > 1 ? "s" : ""}`;
+        go.disabled = envoi || deborde;
+        go.onclick = () => {
+          toucher(); envoi = true; peindreLot();
+          envoyerReglages(plan.filter(p => p.adr !== p.a.adresse).map(p => [p.a.cle, "adresse", p.adr]),
+            () => { envoi = false; LOT = null; peindreLot(); });
+        };
+      }
+    } else {
+      const pl = planSelonPatch(vus);
+      const aFaire = pl.paires.filter(p => !p.rien && p.mode);
+      const sansMode = pl.paires.filter(p => !p.mode);
+      lot.innerHTML = `<h4>Selon le patch${typeof P !== "undefined" && P ? " · " + esc(P.nom || "Sans titre") : ""}</h4>
+        <p class="muted" style="margin:0 0 8px">Toucher une ligne fait clignoter l'appareil, pour vérifier qu'il est au bon endroit.</p>
+        <div class="lot-plan">${pl.paires.map((p, i) => `<button class="kv" data-i="${i}" style="width:100%;text-align:left;background:none;border:0;color:inherit;font:inherit;padding:6px 0">
+          <span>${esc(nomRdm(p.a))} · U${p.a.univers}·${troisChiffres(p.a.adresse)}<br><small class="muted">${p.a.identifie ? "◉ " : ""}${esc(p.a.uid)}</small></span>
+          <b${!p.mode ? ' class="alerte"' : ""}>${p.rien ? "déjà bon" : `→ n° ${p.x.n} · ${troisChiffres(p.x.adr)}`}<br><small class="muted">${
+            !p.mode ? `aucun mode à ${p.x.ch} ch` : p.mode.garde ? esc(p.libelle) : `mode ${p.mode.n} (${p.mode.canaux} ch)`}</small></b></button>`).join("")}</div>
+        ${pl.seuls.length ? `<p class="alerte">Sans appareil du patch : ${esc(pl.seuls.map(a => nomRdm(a) + " U" + a.univers).join(", "))}</p>` : ""}
+        ${pl.manquants.length ? `<p class="muted">${pl.manquants.length} appareil${pl.manquants.length > 1 ? "s" : ""} du patch sans réponse RDM${
+          pl.manquants.length <= 8 ? " : n° " + pl.manquants.map(x => x.n).join(", ") : ""}.</p>` : ""}
+        ${sansMode.length ? `<p class="alerte">${sansMode.length} sans mode à la bonne empreinte : laissés tels quels.</p>` : ""}${bas}`;
+      lot.querySelectorAll(".lot-plan [data-i]").forEach(b => b.onclick = () => {
+        const p = pl.paires[+b.dataset.i];
+        toucher(); NET.rdm.regler(p.a.cle, "identifier", p.a.identifie ? "0" : "1");
+      });
+      const go = $("#lot-go", lot);
+      go.textContent = envoi ? "Envoi…" : aFaire.length ? `Appliquer à ${aFaire.length} appareil${aFaire.length > 1 ? "s" : ""}` : "Rien à changer";
+      go.disabled = envoi || !aFaire.length;
+      go.onclick = () => {
+        if(aFaire.some(p => !p.mode.garde) && !confirm("Certains appareils changent de mode, donc de nombre de canaux. Continuer ?")) return;
+        toucher(); envoi = true; peindreLot();
+        const r = [];
+        aFaire.forEach(p => { if(!p.mode.garde) r.push([p.a.cle, "mode", p.mode.n]); });
+        aFaire.forEach(p => { if(p.a.adresse !== p.x.adr) r.push([p.a.cle, "adresse", p.x.adr]); });
+        envoyerReglages(r, () => { envoi = false; peindreLot(); });
+      };
+    }
+    $("#lot-an", lot).onclick = () => { toucher(); LOT = null; peindreLot(); };
   };
 
   /* La fiche ne se redessine que si l'appareil a changé : sinon un champ en
@@ -387,8 +525,8 @@ function vRdm(){
         <div><b>${univers}</b><span>Univers</span></div>
         <div><b>${e.encours ? (e.attente || 0) + 1 : 0}</b><span>En cours</span></div></div>`;
     const s = JSON.stringify([filtre, choisi, dernier.map(a =>
-      [a.cle, a.nom, a.modele, a.fabricant, a.adresse, a.canaux, a.univers, a.erreur, a.lu])]);
-    if(s !== sig){ sig = s; peindreListe(e); }
+      [a.cle, a.nom, a.modele, a.fabricant, a.adresse, a.canaux, a.univers, a.erreur, a.lu, a.identifie, a.mode])]);
+    if(s !== sig){ sig = s; peindreListe(e); peindreLot(); }
     peindreFiche(e);
   });
   NET.rdm.decouvrir(false);

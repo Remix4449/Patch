@@ -5648,6 +5648,196 @@ function ajGroupes(liste){
    celui de la reprise. Changer de patch éteint le plateau — on ne laisse pas
    une lampe allumée d'un spectacle à l'autre. La liste vient d'abord ; les
    réglages du flux, qu'on touche une fois par salle, après. */
+/* ------------------------------ import MVR -------------------------------- */
+/* Un fichier MVR (Vectorworks, Capture, grandMA3, Depence…) porte tous les
+   appareils d'un plan avec leur GDTF, leur mode, leur adresse et leur numéro.
+   On les regroupe par type et mode pour une vérification, puis on les pose :
+   ajoutés au patch, à la place du patch, ou dans un patch neuf. Le numéro de
+   l'appareil (FixtureID) devient son circuit. */
+let MVRI = null;          // { r, note } : le fichier lu, en attente de vérification
+
+const sansExt = s => String(s || "").replace(/\.gdtf$/i, "");
+/* La clé d'un type : le projecteur du parc qui lui correspond, sinon le nom
+   de la GDTF, sinon le nom du fichier GDTF cité par le plan. */
+function mvrCle(spec, g){
+  const brut = g && g.nom ? g.nom.trim() : sansExt(spec).replace(/[@_]+/g, " ").trim();
+  const b = brut.toLowerCase();
+  const deja = Object.keys(BIB).find(k => k.toLowerCase() === b);
+  if(deja) return deja;
+  let mieux = null;
+  PROJECTEURS.forEach(p => {
+    const nom = String(p.nom || "").toLowerCase().trim(), marque = String(p.marque || "").toLowerCase().split(/\s+/)[0];
+    if(nom.length >= 3 && b.includes(nom) && (!marque || b.includes(marque))
+       && (!mieux || nom.length > String(mieux.nom).length)) mieux = p;
+  });
+  return mieux ? cleApp(mieux) : brut || "Appareil MVR";
+}
+
+function mvrPreparer(r){
+  const gd = r.gdtf || {};
+  const gdtfDe = spec => gd[spec] || gd[spec + ".gdtf"] || gd[sansExt(spec)] || null;
+  const tous = (r.appareils || []).map(a => {
+    const g = gdtfDe(a.spec);
+    return { ...a, g, app:mvrCle(a.spec, g) };
+  });
+  const poses = tous.filter(a => a.u && a.adr).sort((a, b) => a.u - b.u || a.adr - b.adr);
+  const sans = tous.length - poses.length;
+  /* L'empreinte : le mode de la GDTF, sinon un mode déjà connu sous ce nom,
+     sinon l'écart jusqu'à l'appareil suivant du même univers (deviné). */
+  const modeDe = a => {
+    const n = String(a.mode || "").toLowerCase();
+    const l = (a.g && a.g.modes) || [];
+    return l.find(m => m.nom === a.mode) || l.find(m => m.nom.toLowerCase() === n)
+      || (BIB[a.app] || []).find(m => m.nom.toLowerCase() === n) || null;
+  };
+  const ecart = new Map();
+  poses.forEach((a, i) => {
+    const suiv = poses.slice(i + 1).find(b => b.u === a.u && b.adr > a.adr);
+    const k = a.app + "\u0001" + a.mode;
+    if(suiv) ecart.set(k, Math.min(ecart.get(k) || 512, suiv.adr - a.adr));
+  });
+  poses.forEach(a => {
+    const m = modeDe(a);
+    if(m){ a.ch = m.ch; a.mode = m.nom; return; }
+    /* « 8ch », « 16 canaux » : le nom du mode le dit souvent. */
+    const dit = /(\d+)\s*(ch|can|channel|dmx)/i.exec(a.mode || "");
+    const v = dit ? +dit[1] : ecart.get(a.app + "\u0001" + a.mode) || 1;
+    a.ch = Math.max(1, Math.min(512 - a.adr + 1, v));
+    a.devine = true;
+  });
+  /* Des appareils qui se suivent, même type, même mode, adresses jointives,
+     font une seule ligne du patch. */
+  const lignes = [], circuits = [];
+  poses.forEach(a => {
+    const l = lignes[lignes.length - 1];
+    if(l && l.app === a.app && l.mode === a.mode && l.ch === a.ch && l.u === a.u
+       && l.adr + l.nb * l.ch === a.adr && l.adr + (l.nb + 1) * l.ch - 1 <= 512) l.nb++;
+    else lignes.push({ id:idLigne(), app:a.app, mode:a.mode, ch:a.ch, nb:1, suite:false, u:a.u, adr:a.adr });
+    circuits.push(String(a.id || "").trim());
+  });
+  /* La vérification : une rangée par type et mode. */
+  const groupes = new Map();
+  poses.forEach((a, i) => {
+    const k = a.app + "\u0001" + a.mode;
+    if(!groupes.has(k)) groupes.set(k, { app:a.app, mode:a.mode, ch:a.ch, devine:false, gdtf:!!a.g, ix:[], plages:[] });
+    const gr = groupes.get(k);
+    gr.ix.push(i); gr.devine = gr.devine || !!a.devine;
+    gr.plages.push({ u:a.u, de:a.adr, a:a.adr + a.ch - 1 });
+  });
+  return { tous, poses, sans, lignes, circuits, groupes:[...groupes.values()] };
+}
+
+/* Les appareils du fichier qui en chevauchent un autre (du fichier, ou du
+   patch en cours quand on ajoute). Indices dans `poses`. */
+function mvrChevauchements(prep, avecPatch){
+  const occ = new Map(), ko = new Set();
+  if(avecPatch) appareils().forEach(x => { for(let c = x.adr; c <= x.fin; c++) occ.set(x.u + ":" + c, -1); });
+  prep.poses.forEach((a, i) => {
+    for(let c = a.adr; c < a.adr + a.ch && c <= 512; c++){
+      const k = a.u + ":" + c;
+      if(occ.has(k)){ ko.add(i); const j = occ.get(k); if(j >= 0) ko.add(j); }
+      else occ.set(k, i);
+    }
+  });
+  return ko;
+}
+
+function mvrPoser(prep, comment){
+  /* Les modes des GDTF embarquées entrent dans la bibliothèque, comme un import GDTF. */
+  const vus = new Set();
+  prep.poses.forEach(a => {
+    if(!a.g || !a.g.modes || vus.has(a.app)) return;
+    vus.add(a.app);
+    const neufs = a.g.modes.map(m => ({ nom:m.nom, ch:m.ch, ...(m.dim || m.plein ? { dim:m.dim || [], def:m.def || {}, plein:m.plein || [] } : {}) }));
+    const gardes = (BIB[a.app] || []).filter(m => !m.demo && !neufs.some(n => n.nom === m.nom));
+    BIB[a.app] = [...neufs, ...gardes];
+  });
+  /* Un mode deviné (sans GDTF) entre aussi, pour que la liste le connaisse. */
+  prep.groupes.forEach(g => {
+    if(!(BIB[g.app] || []).some(m => m.nom === g.mode) && g.mode)
+      BIB[g.app] = [...(BIB[g.app] || []), { nom:g.mode, ch:g.ch }];
+  });
+  sauverBib();
+  if(comment === "neuf"){
+    const p = patchVide((MVRI.nomFichier || "Import MVR").trim());
+    p.reg.proto = P.reg.proto;
+    PATCHS.push(p);
+    iPatch = PATCHS.length - 1; P = p;
+  } else if(comment === "remplacer"){
+    /* L'état d'avant part d'office dans les versions précédentes. */
+    const h = lireLocal(CLE_HIST, []);
+    h.push({ t:Date.now(), p:[JSON.parse(JSON.stringify(P))] });
+    try { localStorage.setItem(CLE_HIST, JSON.stringify(h.slice(-HIST_MAX))); } catch(e){ }
+    P.lignes = []; P.fiches = {}; P.repA = {};
+  }
+  const base = appareils().length;
+  P.lignes.push(...prep.lignes);
+  prep.circuits.forEach((c, i) => { if(c) P.fiches[base + i + 1] = c; });
+  MVRI = null;
+  if(comment === "neuf") chargerPatch(iPatch);
+  else { sauverPatchs(); fermerVolet(); }
+}
+
+function vueMvr(){
+  const d = el("div");
+  const prep = MVRI.prep;
+  const ko = mvrChevauchements(prep, MVRI.mode === "ajouter");
+  d.insertAdjacentHTML("beforeend", `<h5>Import MVR${MVRI.nomFichier ? " · " + esc(MVRI.nomFichier) : ""}</h5>
+    <p class="aide">${pl(prep.poses.length, "appareil")} à poser${prep.sans ? ` · ${pl(prep.sans, "appareil")} sans adresse, laissé${prep.sans > 1 ? "s" : ""} de côté` : ""}.
+    Le numéro de chaque appareil devient son circuit.</p>`);
+  const z = el("div", "liste2");
+  prep.groupes.forEach(g => {
+    const nKo = g.ix.filter(i => ko.has(i)).length;
+    const parU = new Map();
+    g.plages.forEach(p => { const x = parU.get(p.u) || { de:p.de, a:p.a }; x.de = Math.min(x.de, p.de); x.a = Math.max(x.a, p.a); parU.set(p.u, x); });
+    const plages = [...parU].map(([u, x]) => `U${u}·${x.de}–${x.a}`).join(", ");
+    const r = el("div", "p");
+    r.innerHTML = `<span><b>${g.ix.length} × ${esc(g.app)}</b>
+      <span>${esc(g.mode || "mode ?")} · ${g.ch} ch${g.devine ? " (deviné, sans GDTF)" : ""} · ${esc(plages)}</span>
+      ${nKo ? `<span style="color:var(--ko)">⚠ ${pl(nKo, "chevauchement")}</span>` : ""}</span>`;
+    z.append(r);
+  });
+  d.append(z);
+  const sel = el("div", "rang2");
+  [["ajouter", "Ajouter au patch"], ["remplacer", "Remplacer le patch"]].forEach(([k, t]) => {
+    const b = el("button", "act" + (MVRI.mode === k ? "" : " sec"), t);
+    b.onclick = () => { MVRI.mode = k; majVoletPatchs(); };
+    sel.append(b);
+  });
+  d.append(sel);
+  if(MVRI.mode === "remplacer")
+    d.insertAdjacentHTML("beforeend", `<p class="aide">Les appareils de « ${esc(P.nom || "Sans titre")} » sont remplacés ; la version d'avant reste dans les versions précédentes. Les gradateurs ne bougent pas.</p>`);
+  if(ko.size) d.insertAdjacentHTML("beforeend", `<p class="aide" style="color:var(--ko)">${pl(ko.size, "appareil")} en chevauchement : ils seront posés quand même et signalés dans la liste.</p>`);
+  const r = el("div", "rang2");
+  const ok = el("button", "act", MVRI.mode === "remplacer" ? "Remplacer" : "Ajouter");
+  ok.onclick = () => mvrPoser(prep, MVRI.mode);
+  const neuf = el("button", "act sec", "Dans un patch neuf");
+  neuf.onclick = () => mvrPoser(prep, "neuf");
+  const an = el("button", "act sec", "Annuler");
+  an.onclick = () => { MVRI = null; majVoletPatchs(); };
+  r.append(ok, neuf);
+  d.append(r);
+  const r2 = el("div", "rang2"); r2.append(an); d.append(r2);
+  return d;
+}
+
+function boutonMvr(){
+  const b = el("button", "act sec", "Importer un plan MVR");
+  b.style.gridColumn = "1 / -1";
+  b.onclick = () => {
+    b.textContent = "Ouverture du fichier…";
+    NET.mvr(r => {
+      if(r.erreur){ b.textContent = "Échec : " + r.erreur; return; }
+      if(!r.pret) return;
+      const prep = mvrPreparer(r);
+      if(!prep.poses.length){ b.textContent = "Aucun appareil adressé dans ce fichier"; return; }
+      MVRI = { prep, mode:P.lignes.length ? "ajouter" : "remplacer", nomFichier:r.nomFichier || "" };
+      majVoletPatchs();
+    });
+  };
+  return b;
+}
+
 function majVoletPatchs(){
   volet.querySelector(".tete h3").textContent = "Patchs";
   volet.querySelector(".tete .cpt").textContent = pl(PATCHS.length, "patch");
@@ -5656,6 +5846,7 @@ function majVoletPatchs(){
   const cle = act && act.dataset ? act.dataset.focus : null;
   let pos = null;
   try { pos = act ? act.selectionStart : null; } catch(e){ }
+  if(MVRI){ c.replaceChildren(vueMvr()); return; }
 
   const d = el("div");
   const z = el("div", "liste2");
@@ -5726,6 +5917,7 @@ function majVoletPatchs(){
       chargerPatch(PATCHS.length - 1);
     };
     rang.append(neuf, dupl);
+    if(NET.natif) rang.append(boutonMvr());
     d.append(rang);
   }
 
