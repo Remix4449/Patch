@@ -161,9 +161,9 @@ const NET = {
   },
 
   /* Import d'un fichier GDTF : ouvre le sélecteur puis rend les modes lus. */
-  gdtf(cb){
+  gdtf(cb, mvr){
     if(!PONT){ cb({ erreur:"disponible seulement dans l'application" }); return () => {}; }
-    try { PONT.gdtfStart(); } catch(e){ cb({ erreur:"sélecteur indisponible" }); return () => {}; }
+    try { if(mvr) PONT.mvrStart(); else PONT.gdtfStart(); } catch(e){ cb({ erreur:"sélecteur indisponible" }); return () => {}; }
     let tours = 0, fini = false;
     const stop = sonder(() => JSON.parse(PONT.gdtfState()), e => {
       if(fini) return;
@@ -172,6 +172,9 @@ const NET = {
     }, 400);
     return stop;
   },
+
+  /* Import d'un fichier MVR (ou de son XML) : rend { appareils, gdtf }. */
+  mvr(cb){ return NET.gdtf(cb, true); },
 
   /* Fichiers texte (logistique). Dans l'application, les sélecteurs du
      système ; dans un navigateur, un téléchargement et un <input type=file>.
