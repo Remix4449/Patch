@@ -77,13 +77,57 @@ const SYNC = (function(){
     } finally { etat.encours = false; }
   }
 
-  setTimeout(() => synchroniser(true), 1500);
+  /* Cherche Patch pour Windows sur chaque réseau du téléphone (Wi-Fi ou
+     partage de connexion), port 8080, par paquets de 32 adresses. */
+  async function chercher(){
+    let res = [];
+    try { res = JSON.parse(window.Regie && Regie.adresses ? Regie.adresses() : "[]"); } catch(e){}
+    const w = typeof NET !== "undefined" && NET.wifi && NET.wifi();
+    if(w && w.ip && !res.some(r => r.ip === w.ip)) res.push({ ip:w.ip, prefixe:24 });
+    const bases = [...new Set(res.filter(r => !/^(127|100\.64)\./.test(r.ip)).map(r => r.ip.replace(/\.\d+$/, "")))];
+    const essai = ip => {
+      const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 1500);
+      return fetch("http://" + ip + ":8080/synchro?qui", { signal:ctl.signal, cache:"no-store" })
+        .then(r => r.json()).then(o => o && o.patch === "pc" ? ip : null)
+        .catch(() => null).finally(() => clearTimeout(t));
+    };
+    for(const b of bases){
+      const ips = []; for(let i = 1; i < 255; i++) ips.push(b + "." + i);
+      const moi = res.map(r => r.ip);
+      for(let i = 0; i < ips.length; i += 32){
+        const trouve = (await Promise.all(ips.slice(i, i + 32).filter(ip => !moi.includes(ip)).map(essai))).find(Boolean);
+        if(trouve) return trouve + ":8080";
+      }
+    }
+    return "";
+  }
+
+  /* Au lancement : l'adresse connue, sinon (ou si elle ne répond plus,
+     le partage de connexion change d'adresse) on cherche le PC. */
+  async function demarrer(){
+    if(!meta.adresse && !meta.auto) return;
+    await synchroniser(true);
+    if(etat.erreur && meta.auto){
+      const a = await chercher();
+      if(a && a !== meta.adresse){ meta.adresse = a; garder(); etat.erreur = ""; synchroniser(true); }
+    }
+  }
+  setTimeout(demarrer, 1500);
   document.addEventListener("visibilitychange", () => { if(!document.hidden) synchroniser(true); });
 
   return {
     actif:true, etat,
     adresse(){ return meta.adresse || ""; },
-    regler(a){ meta.adresse = String(a || "").trim(); meta.deja = false; garder(); synchroniser(true); },
+    regler(a){ meta.adresse = String(a || "").trim(); meta.auto = false; meta.deja = false; garder(); synchroniser(true); },
+    async chercher(){
+      etat.encours = true; etat.erreur = "";
+      const a = await chercher();
+      etat.encours = false;
+      if(!a){ etat.erreur = "PC introuvable : Patch est-il lancé sur le PC, sur le même réseau ?"; return ""; }
+      meta.adresse = a; meta.auto = true; garder();
+      await synchroniser(true);
+      return a;
+    },
     maintenant(){ return synchroniser(true); }
   };
 })();
@@ -98,7 +142,8 @@ function cartePC(){
   }
   c.innerHTML = `<h4>PC Patch</h4>
     <p class="muted">Partage le parc, les patchs et la logistique avec Patch pour Windows
-      (et l'iPad qui le pilote). Même réseau que le PC. Laissez vide pour ne rien partager.</p>
+      (et l'iPad qui le pilote), sans internet : même Wi-Fi, ou PC branché sur le partage de
+      connexion du téléphone. « Chercher le PC » le retrouve même si son adresse change.</p>
     <div class="f"><label for="pc-adr">Adresse du PC</label>
       <input id="pc-adr" value="${esc(SYNC.adresse())}" placeholder="192.168.1.20:8080" inputmode="url"
         autocomplete="off" autocapitalize="off"></div>`;
@@ -113,7 +158,14 @@ function cartePC(){
   $("#pc-adr", c).addEventListener("change", e => { SYNC.regler(e.target.value); setTimeout(() => suivre(0), 200); });
   const b = el("button", null, "Synchroniser maintenant");
   b.onclick = () => { toucher(); SYNC.maintenant(); setTimeout(() => suivre(0), 200); };
-  const r = el("div", "tri"); r.append(b);
+  const ch = el("button", null, "Chercher le PC");
+  ch.onclick = async () => {
+    toucher(); msg.textContent = "Recherche du PC…";
+    const a = await SYNC.chercher();
+    if(a) $("#pc-adr", c).value = a;
+    ligne();
+  };
+  const r = el("div", "tri"); r.append(ch, b);
   c.append(r, msg);
   ligne();
   return c;

@@ -68,6 +68,26 @@ public class Regie {
 
     /* ------------------------------- réseau ----------------------------- */
 
+    /**
+     * Toutes les adresses IPv4 du téléphone, partage de connexion compris
+     * (son interface n'apparaît pas dans wifi()). Sert à chercher le PC.
+     */
+    @JavascriptInterface
+    public String adresses() {
+        JSONArray l = new JSONArray();
+        try {
+            for (java.net.NetworkInterface ni : java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces())) {
+                if (!ni.isUp() || ni.isLoopback()) continue;
+                for (java.net.InterfaceAddress ia : ni.getInterfaceAddresses()) {
+                    if (!(ia.getAddress() instanceof java.net.Inet4Address)) continue;
+                    l.put(new JSONObject().put("ip", ia.getAddress().getHostAddress())
+                            .put("prefixe", ia.getNetworkPrefixLength()).put("nom", ni.getName()));
+                }
+            }
+        } catch (Exception ignore) { }
+        return l.toString();
+    }
+
     @JavascriptInterface
     public String wifi() {
         try {

@@ -181,6 +181,10 @@ public class Bureau {
         x.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type");
         try {
             if ("OPTIONS".equals(x.getRequestMethod())) { repondre(x, 204, "text/plain", new byte[0]); return; }
+            if (String.valueOf(x.getRequestURI().getQuery()).contains("qui")) {
+                repondre(x, 200, "application/json", "{\"patch\":\"pc\"}".getBytes());
+                return;
+            }
             if ("POST".equals(x.getRequestMethod())) {
                 JSONObject o = new JSONObject(new String(lireTout(x.getRequestBody()), StandardCharsets.UTF_8));
                 JSONArray l = o.optJSONArray("entrees");
