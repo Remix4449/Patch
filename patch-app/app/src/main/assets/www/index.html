@@ -1261,6 +1261,7 @@
 <script src="net.js"></script>
 <script src="rdm.js"></script>
 <script src="logistique.js"></script>
+<script src="synchro.js"></script>
 <script>
 const $ = (s, r=document) => r.querySelector(s);
 const el = (t, c, h) => { const n = document.createElement(t); if(c) n.className = c; if(h!=null) n.innerHTML = h; return n; };
@@ -1742,7 +1743,7 @@ function vParc(){
   pdf.onclick = () => { toucher(); exporterSalle(); };
   b.append(pdf, bs);
   d.append(b);
-  if(ouvert) d.append(carteSalle(), carteWeb());
+  if(ouvert) d.append(carteSalle(), carteWeb(), cartePC());
   d.append(grille(CATS, false, "var(--proj)"));
   return d;
 }

@@ -2,7 +2,7 @@ name: Patch Windows
 
 # Construit Patch pour Windows : la couche réseau de l'app Android tourne sur le
 # PC et sert l'interface sur le réseau local, que l'iPad ouvre dans Safari.
-# Le zip contient son propre Java : rien à installer sur le PC.
+# Le zip contient son propre Java (Patch.bat le lance) : rien à installer sur le PC.
 # Seul `main` publie dans la release « windows » ; une branche dépose le zip
 # dans « windows-essai ».
 
@@ -34,15 +34,18 @@ jobs:
       - name: Compiler
         shell: bash
         run: patch-windows/construire.sh
-      - name: Empaqueter (Patch.exe avec son Java)
+      - name: Empaqueter (Patch.bat avec son Java)
         shell: bash
+        # Pas de lanceur jpackage : son .exe non signé est mis en quarantaine par
+        # Windows Defender. On garde le java.exe signé de Temurin et un .bat.
         run: |
           cd patch-windows/build
-          jpackage --type app-image --name Patch --input app --main-jar patch.jar \
-            --main-class fr.regie.patch.Bureau --win-console \
-            --java-options '-Dpatch.www=$APPDIR/www' --java-options '-Dstdout.encoding=UTF-8' \
-            --app-version "1.0.${{ github.run_number }}" --dest sortie
-          cp ../LISEZMOI.txt sortie/Patch/
+          mkdir -p sortie/Patch
+          jlink --add-modules java.base,java.desktop,jdk.httpserver,jdk.crypto.ec,jdk.localedata \
+            --include-locales fr --strip-debug --no-header-files --no-man-pages \
+            --output sortie/Patch/runtime
+          cp -r app sortie/Patch/app
+          cp ../Patch.bat ../LISEZMOI.txt sortie/Patch/
           cd sortie && 7z a -tzip ../patch-windows.zip Patch > /dev/null
       - name: Publier
         shell: bash
@@ -52,7 +55,7 @@ jobs:
           TAG=windows-essai; [ "$GITHUB_REF" = "refs/heads/main" ] && TAG=windows
           if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Patch pour Windows ($TAG)" \
-              --notes "Dézipper, lancer Patch\\Patch.exe, puis ouvrir sur l'iPad l'adresse affichée." \
+              --notes "Dézipper, lancer Patch\\Patch.bat, puis ouvrir sur l'iPad l'adresse affichée." \
               $([ "$TAG" = windows-essai ] && echo --prerelease)
           fi
           gh release upload "$TAG" patch-windows/build/patch-windows.zip --repo "$GITHUB_REPOSITORY" --clobber
