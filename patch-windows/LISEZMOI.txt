@@ -1,0 +1,17 @@
+PATCH POUR WINDOWS, PILOTÉ PAR L'IPAD
+
+1. Dézipper le dossier Patch où vous voulez (Bureau, Documents…).
+2. Lancer Patch.exe. Une fenêtre noire s'ouvre : elle doit rester ouverte.
+   Windows demande d'autoriser Patch sur le réseau : cocher « Réseaux privés »
+   (et « publics » si le réseau lumière est classé public), puis Autoriser.
+3. Le navigateur du PC ouvre Patch tout seul.
+4. Sur l'iPad (même Wi-Fi que le PC) : ouvrir Safari et taper l'adresse
+   affichée dans la fenêtre noire, par exemple http://192.168.1.20:8080
+   Partager > « Sur l'écran d'accueil » pour en faire une icône.
+
+Les patchs, le parc et les prêts sont gardés sur le PC
+(%APPDATA%\Patch\stockage.json) et partagés entre le PC et l'iPad.
+Recharger la page sur l'autre écran pour voir les changements faits ailleurs.
+
+Carte réseau : Patch choisit d'abord une carte en 2.x.x.x ou 10.x.x.x.
+Pour en imposer une : Patch.exe --ip 192.168.1.20

@@ -1,0 +1,58 @@
+name: Patch Windows
+
+# Construit Patch pour Windows : la couche réseau de l'app Android tourne sur le
+# PC et sert l'interface sur le réseau local, que l'iPad ouvre dans Safari.
+# Le zip contient son propre Java : rien à installer sur le PC.
+# Seul `main` publie dans la release « windows » ; une branche dépose le zip
+# dans « windows-essai ».
+
+on:
+  push:
+    paths:
+      - 'patch-windows/**'
+      - 'patch-app/app/src/main/assets/www/**'
+      - 'patch-app/app/src/main/java/**'
+      - '.github/workflows/windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Compiler
+        shell: bash
+        run: patch-windows/construire.sh
+      - name: Empaqueter (Patch.exe avec son Java)
+        shell: bash
+        run: |
+          cd patch-windows/build
+          jpackage --type app-image --name Patch --input app --main-jar patch.jar \
+            --main-class fr.regie.patch.Bureau --win-console \
+            --java-options '-Dpatch.www=$APPDIR/www' --java-options '-Dstdout.encoding=UTF-8' \
+            --app-version "1.0.${{ github.run_number }}" --dest sortie
+          cp ../LISEZMOI.txt sortie/Patch/
+          cd sortie && 7z a -tzip ../patch-windows.zip Patch > /dev/null
+      - name: Publier
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=windows-essai; [ "$GITHUB_REF" = "refs/heads/main" ] && TAG=windows
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Patch pour Windows ($TAG)" \
+              --notes "Dézipper, lancer Patch\\Patch.exe, puis ouvrir sur l'iPad l'adresse affichée." \
+              $([ "$TAG" = windows-essai ] && echo --prerelease)
+          fi
+          gh release upload "$TAG" patch-windows/build/patch-windows.zip --repo "$GITHUB_REPOSITORY" --clobber
