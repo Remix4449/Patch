@@ -35,6 +35,8 @@ public class Bureau {
     static final Map<String, Method> METHODES = new TreeMap<String, Method>();
     static File www, donnees;
     static final JSONObject STOCK = new JSONObject();
+    /** Heure de la dernière modification de chaque clé, pour la synchro du téléphone. */
+    static final JSONObject TEMPS = new JSONObject();
     static volatile boolean aEcrire;
 
     public static void main(String[] args) throws Exception {
@@ -64,6 +66,7 @@ public class Bureau {
         srv.createContext("/api", Bureau::api);
         srv.createContext("/televerser", Bureau::televerser);
         srv.createContext("/stockage", Bureau::stockage);
+        srv.createContext("/synchro", Bureau::synchro);
         srv.createContext("/", Bureau::fichier);
         srv.start();
 
@@ -151,8 +154,10 @@ public class Bureau {
                 synchronized (STOCK) {
                     if (o.optBoolean("tout")) {
                         for (String k : new ArrayList<String>(STOCK.keySet())) STOCK.remove(k);
-                    } else if (o.has("v") && !o.isNull("v")) STOCK.put(o.getString("k"), o.getString("v"));
-                    else STOCK.remove(o.getString("k"));
+                    } else if (o.has("v") && !o.isNull("v")) {
+                        STOCK.put(o.getString("k"), o.getString("v"));
+                        TEMPS.put(o.getString("k"), System.currentTimeMillis());
+                    } else STOCK.remove(o.getString("k"));
                     aEcrire = true;
                 }
                 repondre(x, 200, "application/json", "{}".getBytes());
@@ -166,20 +171,62 @@ public class Bureau {
         }
     }
 
+    /**
+     * Synchro avec l'app Android : GET rend {clé: {v, t}}, POST {entrees: [{k, v, t}]}
+     * garde chaque entrée plus récente que la nôtre. Ouvert à toute origine :
+     * la page du téléphone est un fichier local.
+     */
+    static void synchro(HttpExchange x) throws IOException {
+        x.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+        x.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type");
+        try {
+            if ("OPTIONS".equals(x.getRequestMethod())) { repondre(x, 204, "text/plain", new byte[0]); return; }
+            if ("POST".equals(x.getRequestMethod())) {
+                JSONObject o = new JSONObject(new String(lireTout(x.getRequestBody()), StandardCharsets.UTF_8));
+                JSONArray l = o.optJSONArray("entrees");
+                synchronized (STOCK) {
+                    for (int i = 0; l != null && i < l.length(); i++) {
+                        JSONObject e = l.getJSONObject(i);
+                        String k = e.getString("k");
+                        long t = e.optLong("t", System.currentTimeMillis());
+                        if (t >= TEMPS.optLong(k, 0)) { STOCK.put(k, e.getString("v")); TEMPS.put(k, t); }
+                    }
+                    aEcrire = true;
+                }
+                repondre(x, 200, "application/json", "{}".getBytes());
+            } else {
+                JSONObject r = new JSONObject();
+                synchronized (STOCK) {
+                    for (String k : STOCK.keySet())
+                        r.put(k, new JSONObject().put("v", STOCK.get(k)).put("t", TEMPS.optLong(k, 0)));
+                }
+                repondre(x, 200, "application/json", r.toString().getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (Exception e) {
+            repondre(x, 400, "text/plain", String.valueOf(e).getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
     static void chargerStock() {
         File f = new File(donnees, "stockage.json");
         if (!f.exists()) return;
         try {
             JSONObject o = new JSONObject(new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8));
             for (String k : o.keySet()) STOCK.put(k, o.get(k));
+            File ft = new File(donnees, "temps.json");
+            if (ft.exists()) {
+                JSONObject t = new JSONObject(new String(Files.readAllBytes(ft.toPath()), StandardCharsets.UTF_8));
+                for (String k : t.keySet()) TEMPS.put(k, t.get(k));
+            }
         } catch (Exception e) { System.out.println("stockage.json illisible : " + e); }
     }
 
     /** Écrit dans un fichier à côté puis remplace : une coupure ne perd pas le parc. */
     static void ecrireStock() {
         try {
-            String s;
-            synchronized (STOCK) { s = STOCK.toString(); aEcrire = false; }
+            String s, t;
+            synchronized (STOCK) { s = STOCK.toString(); t = TEMPS.toString(); aEcrire = false; }
+            Files.write(new File(donnees, "temps.json").toPath(), t.getBytes(StandardCharsets.UTF_8));
             File tmp = new File(donnees, "stockage.json.tmp");
             Files.write(tmp.toPath(), s.getBytes(StandardCharsets.UTF_8));
             Files.move(tmp.toPath(), new File(donnees, "stockage.json").toPath(),

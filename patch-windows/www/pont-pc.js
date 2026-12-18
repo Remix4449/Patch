@@ -7,6 +7,8 @@
    partagé entre tous les écrans qui l'ouvrent.
 --------------------------------------------------------------------------- */
 (function(){
+  window.PATCH_PC = true;
+
   function appel(nom, args){
     const x = new XMLHttpRequest();
     x.open("POST", "/api/" + nom, false);
@@ -26,6 +28,15 @@
     vider.call(localStorage);
     for(const k in tout) poser.call(localStorage, k, tout[k]);
   } catch(e){ console.warn("stockage du PC injoignable", e); }
+
+  /* Retour sur la page : si le téléphone ou l'autre écran a changé quelque
+     chose, on recharge pour l'afficher. */
+  document.addEventListener("visibilitychange", () => {
+    if(document.hidden) return;
+    fetch("/stockage", { cache:"no-store" }).then(r => r.json()).then(tout => {
+      for(const k in tout) if(localStorage.getItem(k) !== tout[k]) { location.reload(); return; }
+    }).catch(() => {});
+  });
 
   let file = Promise.resolve();
   function envoyer(o){
