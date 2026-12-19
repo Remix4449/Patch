@@ -57,11 +57,12 @@ public class Bureau {
             if (m.isAnnotationPresent(android.webkit.JavascriptInterface.class)) METHODES.put(m.getName(), m);
 
         HttpServer srv = null;
+        IOException cause = null;
         for (int p = port; p < port + 10 && srv == null; p++) {
             try { srv = HttpServer.create(new InetSocketAddress(p), 64); port = p; }
-            catch (IOException occupe) { }
+            catch (IOException e) { cause = e; }
         }
-        if (srv == null) throw new IOException("aucun port libre à partir de " + port);
+        if (srv == null) throw new IOException("serveur impossible à ouvrir à partir du port " + port, cause);
         srv.setExecutor(Executors.newFixedThreadPool(8));
         srv.createContext("/api", Bureau::api);
         srv.createContext("/televerser", Bureau::televerser);

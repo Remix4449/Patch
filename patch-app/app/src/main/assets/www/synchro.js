@@ -78,25 +78,27 @@ const SYNC = (function(){
   }
 
   /* Cherche Patch pour Windows sur chaque réseau du téléphone (Wi-Fi ou
-     partage de connexion), port 8080, par paquets de 32 adresses. */
+     partage de connexion), par paquets de 32 adresses. Ports 8080 à 8082 :
+     le PC prend le suivant quand un autre logiciel occupe déjà le 8080. */
   async function chercher(){
     let res = [];
     try { res = JSON.parse(window.Regie && Regie.adresses ? Regie.adresses() : "[]"); } catch(e){}
     const w = typeof NET !== "undefined" && NET.wifi && NET.wifi();
     if(w && w.ip && !res.some(r => r.ip === w.ip)) res.push({ ip:w.ip, prefixe:24 });
     const bases = [...new Set(res.filter(r => !/^(127|100\.64)\./.test(r.ip)).map(r => r.ip.replace(/\.\d+$/, "")))];
-    const essai = ip => {
+    const essai = (ip, port) => {
       const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 1500);
-      return fetch("http://" + ip + ":8080/synchro?qui", { signal:ctl.signal, cache:"no-store" })
-        .then(r => r.json()).then(o => o && o.patch === "pc" ? ip : null)
+      return fetch("http://" + ip + ":" + port + "/synchro?qui", { signal:ctl.signal, cache:"no-store" })
+        .then(r => r.json()).then(o => o && o.patch === "pc" ? ip + ":" + port : null)
         .catch(() => null).finally(() => clearTimeout(t));
     };
     for(const b of bases){
       const ips = []; for(let i = 1; i < 255; i++) ips.push(b + "." + i);
       const moi = res.map(r => r.ip);
       for(let i = 0; i < ips.length; i += 32){
-        const trouve = (await Promise.all(ips.slice(i, i + 32).filter(ip => !moi.includes(ip)).map(essai))).find(Boolean);
-        if(trouve) return trouve + ":8080";
+        const trouve = (await Promise.all(ips.slice(i, i + 32).filter(ip => !moi.includes(ip))
+          .flatMap(ip => [8080, 8081, 8082].map(p => essai(ip, p))))).find(Boolean);
+        if(trouve) return trouve;
       }
     }
     return "";

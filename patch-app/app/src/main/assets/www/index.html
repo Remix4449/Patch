@@ -8532,7 +8532,7 @@ function peindreCle(){
   if(!zone) return;
   let vu = null;
   try { vu = localStorage.getItem(CLE_AVIS); } catch(e){ }
-  if(vu){ zone.innerHTML = ""; return; }
+  if(vu || window.PATCH_PC){ zone.innerHTML = ""; return; }
   zone.innerHTML = bandeauCle(CLE_MSG);
   const dire = t => { CLE_MSG = t; peindreCle(); };
   zone.querySelectorAll("[data-cle]").forEach(b => b.onclick = () => {
