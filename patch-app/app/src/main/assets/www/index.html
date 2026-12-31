@@ -1259,6 +1259,37 @@
     #p-liste>div{display:grid;grid-template-columns:350px minmax(0,1fr);gap:16px;height:100%}
     #p-liste .pile{overflow-y:auto;margin:0;align-content:flex-start;min-height:0}
   }
+  /* -------------------- les autres écrans, en grand ---------------------- */
+  /* Les onglets passent en colonne à gauche, la page prend la largeur. Les
+     écrans de saisie restent à 720 px : un champ de 1 000 px se lit mal. */
+  @media (min-width:900px) and (min-height:500px){
+    body:not(.patch-plein){--rail:132px;--page:720px;padding-left:var(--rail)}
+    body[data-vue="home"],body[data-vue="outils"],body[data-vue="parc"],body[data-vue="log"],
+    body[data-vue="favoris"]{--page:1100px}
+    body:not(.patch-plein) .shell{max-width:var(--page);padding:0 24px 28px}
+    nav.tabbar{right:auto;top:0;width:132px;border-top:0;border-right:1px solid var(--line);
+        background:var(--sur);backdrop-filter:none;padding:14px 0;align-items:flex-start}
+    .tabbar .in{flex-direction:column;gap:6px;padding:0 10px}
+    .tb{flex:none;justify-content:flex-start;gap:9px;padding:0 10px;border-radius:12px;color:var(--ink2)}
+    .tb .ic{display:block;width:19px;height:19px}
+    .tb[aria-current="true"]{background:var(--bg)}
+    .signal{left:calc(50% + 66px);bottom:28px}
+    body .cal-volet{left:calc(50% + 66px);max-width:min(var(--page),calc(100vw - var(--rail)));padding:0 24px}
+    /* Accueil : le patch et la journée à gauche, les favoris à droite. */
+    .ac-grand{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);column-gap:28px;align-items:start;
+        grid-template-rows:repeat(7,auto) 1fr}
+    .ac-grand>.head,.ac-grand>.sbar,.ac-grand>#cle-zone,.ac-grand>#maj-zone{grid-column:1/-1}
+    .ac-grand>h2.sec,.ac-grand>.encours,.ac-grand>.jour{grid-column:1}
+    .ac-grand>.sec-l{grid-column:2;grid-row:5}
+    .ac-grand>.epgl{grid-column:2;grid-row:6/9}
+    .ac-grand>.epgl .ep{min-height:60px}
+    .ac-grand>.encours{min-height:84px}
+    .outils{grid-template-columns:repeat(auto-fill,minmax(180px,1fr))}
+    .pc{display:flex;align-items:center;gap:12px}
+    .pc>*{flex:1}
+    .pc-ch{padding:0 6px 0 0}
+    .tiles{grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
+  }
 </style>
 <link rel="stylesheet" href="logistique.css">
 </head>
@@ -1700,6 +1731,7 @@ function home(){
   if(badge) badge.onclick = () => { toucher(); go({ v:"net" }); };
   if(S.q.trim()) { d.append(resultats()); return d; }
 
+  d.className = "ac-grand";     // deux colonnes sur grand écran, rien ailleurs
   /* Le patch en cours, avec ce qu'il reste à faire. */
   d.insertAdjacentHTML("beforeend", `<h2 class="sec">En cours</h2>`);
   /* Un patch neuf n'a aucun gradateur : il n'a rien de « tout relevé ». */
@@ -8956,6 +8988,7 @@ function render(){
           : ["home", "favoris"].includes(r.v) ? "home" : "tools";
   document.querySelectorAll(".tb").forEach(b => b.setAttribute("aria-current", b.dataset.t === t ? "true" : "false"));
   document.body.classList.toggle("patch-plein", VUES_PATCH.includes(r.v));
+  document.body.dataset.vue = r.v;
   peindreMaj();          // le rendu a jeté le bandeau : on le repose s'il a lieu d'être
   peindreCle();
   peindreReseau();
