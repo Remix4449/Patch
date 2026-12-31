@@ -9,7 +9,8 @@
    la console : il est compté à part, jamais envoyé.
 --------------------------------------------------------------------------- */
 const CLE_EOS = "eos.v1";
-/* { ip, mac, types:{ "appareil mode":"Constructeur Modele" } } */
+/* { ip, mac, types:{ "appareil mode":"Constructeur Modele" },
+     choix:{ "appareil mode canaux":[noms possibles dans la bibliothèque] } } */
 let EOSR = null;                  // réglages, lus à la première ouverture
 let EOSL = null;                  // { patch, version, t } : le patch lu dans la console
 let EOSM = "", EOSE = null;       // message affiché ; état en cours (lecture, envoi)
@@ -18,7 +19,7 @@ let EOSPRIS = [], EOSECART = [];     // types repris de la console ; types dont 
 let EOSQ = {};                    // « circuit/partie/adresse » → circuits que la console dit occuper la place
 const EOS_FRAIS = 3 * 60 * 1000;  // au-delà, on relit la console avant d'écrire
 
-function eosReg(){ return EOSR || (EOSR = { ip:"", mac:"", types:{}, ...lireLocal(CLE_EOS, {}) }); }
+function eosReg(){ return EOSR || (EOSR = { ip:"", mac:"", types:{}, choix:{}, ...lireLocal(CLE_EOS, {}) }); }
 const eosCle = e => e.app + "\u0001" + e.mode;
 /* Ce que l'Eos accepte sans surprise : pas d'accent, pas de dièse (il valide
    la ligne), pas de retour. */
@@ -179,6 +180,115 @@ function eosApprendre(lu){
   EOSECART = EOSECART.filter(q => !R.types[eosCle(q.e)]);
   EOSPRIS = pris;
 }
+/* ---------------------- la bibliothèque de l'Eos -------------------------- */
+/* Biblio.java lit les noms sur le site d'ETC : une ligne par modèle,
+   « constructeur ⇥ modèle ⇥ nom:canaux ⇥ … ». On y cherche les appareils du
+   patch et du Parc une fois pour toutes, tant qu'il y a internet : sur le
+   plateau, les noms sont déjà là. Un nom n'est posé d'office que s'il ne reste
+   aucun doute ; sinon les possibles sont gardés, et on touche le bon. */
+let EOSBI = null, EOSBM = "";     // lecture en cours ; ce qu'elle a donné
+const eosMots = s => eosTexte(s).toLowerCase().match(/[a-z]+|\d+/g) || [];
+const EOS_VIDES = new Set(["professional", "lighting", "light", "robin", "mac", "led", "moving", "head"]);
+const EOS_MUETS = new Set(["professional", "robin", "mac"]);   // ce qu'on omet sans changer d'appareil
+const eosCleB = (app, mode, ch) => app + "\u0001" + mode + "\u0001" + ch;
+
+function eosLireNoms(texte){
+  const m = new Map();
+  texte.split("\n").forEach(l => {
+    const [marque, modele, ...modes] = l.split("\t"), k = eosNorme(marque).replace(/^etcfixtures$/, "etc");
+    if(!m.has(k)) m.set(k, []);
+    m.get(k).push({ marque, modele, modes:modes.map(x => { const i = x.lastIndexOf(":"); return { nom:x.slice(0, i), ch:+x.slice(i + 1) }; }) });
+  });
+  return m;
+}
+/* Rend { sur, noms } : le nom certain s'il y en a un, et les possibles du
+   plus au moins ressemblant. */
+function eosChercher(bib, app, mode, ch){
+  /* ETC abrège les siens : « Source Four LED Series 2 » y est « S4_LED_S2 ». */
+  if(/^etc\b.*\bled\b/i.test(app)) app = app.replace(/source\s*(four|4)/i, "S4").replace(/series\s*(\d)/i, "S$1");
+  const na = eosNorme(app);
+  let k = "";
+  for(const x of bib.keys()) if(x.length > k.length && na.startsWith(x)) k = x;
+  if(!k) return { sur:"", noms:[] };
+  /* La marque retirée, lettre à lettre : « Clay Paky » vaut « Clay_Paky ». */
+  let i = 0, n = 0;
+  const net = eosTexte(app);
+  while(n < k.length && i < net.length) if(eosNorme(net[i++])) n++;
+  const voulus = eosMots(net.slice(i)), forts = voulus.filter(x => !EOS_VIDES.has(x)), colle = eosNorme(net.slice(i));
+  const mm = eosMots(mode), num = (/\bm(?:ode)?[ _.-]*(\d+)\b/i.exec(eosTexte(mode)) || /^\s*(\d+)\s*$/.exec(mode) || [])[1];
+  const l = [];
+  if(colle) bib.get(k).forEach(x => {
+    const eux = eosMots(x.modele), cm = eosNorme(x.modele);
+    x.modes.forEach(o => {
+      if(o.ch !== ch) return;
+      const tous = eosMots(o.nom), co = eosNorme(o.nom);
+      const manque = co.includes(colle) ? 0 : forts.filter(w => !tous.includes(w)).length;
+      if(manque && (manque === forts.length || manque > forts.length / 3)) return;
+      /* Ce que le modèle de l'Eos dit de plus que le nôtre : « Esprite PC »
+         n'est pas « Esprite ». */
+      const plus = cm === colle ? 0 : eux.filter(w => !voulus.includes(w) && !EOS_MUETS.has(w) && !mm.includes(w)
+        && !(w === "b" && /(8|16)b/i.test(x.modele)) && !(/^(8|16)$/.test(w) && new RegExp(w + "b", "i").test(x.modele))).length;
+      const reste = tous.slice(eux.length);
+      const mn = (/(?:^|_)M(?:ode_?)?(\d+)(?:_|$)/i.exec(o.nom) || [])[1];
+      const mc = /_MC\d*$/.test(o.nom);       // la version à plusieurs cellules, une par partie de circuit
+      /* Notre mode porte le nom d'un autre mode du même modèle : à confirmer. */
+      const contre = (num && mn && num !== mn) || mm.some(w => w.length > 2 && w !== "bit" && w !== "mode" && !tous.includes(w)
+        && x.modes.some(y => eosMots(y.nom).includes(w)));
+      const inexplique = reste.filter(w => !mm.includes(w)).length;
+      l.push({ nom:x.marque + " " + o.nom, mc, exact:!manque && !plus, contre, juste:!inexplique && reste.length > 0,
+        n:manque * 20 + plus * 10 + (mc ? 8 : 0) + (num && mn ? (num === mn ? -5 : 5) : 0)
+          + inexplique - mm.filter(w => reste.includes(w)).length });
+    });
+  });
+  l.sort((a, b) => a.n - b.n || a.nom.length - b.nom.length);
+  const ex = l.filter(x => x.exact && !x.mc);
+  const sur = ex.length && l[0] === ex[0] && !ex[0].contre && (ex.length === 1 || ex[1].n - ex[0].n >= 5
+    || (ex[0].juste && !ex.some((x, i) => i && x.juste))) ? ex[0].nom : "";
+  return { sur, noms:l.slice(0, 6).map(x => x.nom) };
+}
+/* Le patch ouvert et tous les modes du Parc. */
+function eosTousModes(){
+  const m = new Map(), poser = (app, mode, ch) => { if(app && ch > 0) m.set(eosCleB(app, mode, ch), { app, mode, ch }); };
+  eosPlan().l.forEach(e => poser(e.app, e.mode, e.ch));
+  PROJECTEURS.forEach(p => (BIB[cleApp(p)] || []).forEach(o => poser(cleApp(p), o.nom || "", o.ch)));
+  return [...m.values()];
+}
+function eosConcorder(texte){
+  const R = eosReg(), bib = eosLireNoms(texte), r = { poses:0, choix:0, rien:0 };
+  R.choix = {};
+  eosTousModes().forEach(e => {
+    if(R.types[eosCle(e)]) return;
+    const q = eosChercher(bib, e.app, e.mode, e.ch);
+    if(q.sur){ R.types[eosCle(e)] = q.sur; r.poses++; }
+    else if(q.noms.length){ R.choix[eosCleB(e.app, e.mode, e.ch)] = q.noms; r.choix++; }
+    else r.rien++;
+  });
+  ecrireLocal(CLE_EOS, R);
+  return r;
+}
+function eosBiblio(){
+  EOSBM = "";
+  if(!eosAppel("eosBiblio")){ EOSBM = "Disponible seulement dans l'application à jour."; majVoletEos(); return; }
+  EOSBI = "Lecture de la bibliothèque…";
+  const stop = sonder(() => JSON.parse(PONT.eosBiblioEtat()), e => {
+    if(e.etat === "lecture"){
+      EOSBI = `Lecture de la bibliothèque…${e.taille ? ` ${Math.round(e.recus / e.taille * 100)} %` : ""}`;
+      const z = volet && VOLET === "eos" && volet.querySelector(".eos-bi");
+      if(z) z.textContent = EOSBI;
+      return;
+    }
+    stop();
+    EOSBI = null;
+    if(e.etat === "fini"){
+      const r = eosConcorder(PONT.eosBiblioNoms());
+      EOSBM = `Bibliothèque ${e.version} : ${pl(r.poses, "type trouvé", "types trouvés")}${r.choix ? `, ${r.choix} à choisir` : ""}${
+        r.rien ? `, ${r.rien} sans équivalent` : ""} (patch et Parc).`;
+    } else EOSBM = "Échec : " + (e.message || "pas de réponse") + ". Il faut internet, en Wi-Fi ou en 4G.";
+    if(VOLET === "eos") majVoletEos();
+  }, 300);
+  majVoletEos();
+}
+
 /* Les types du patch que l'Eos recevra en gradateur, faute de nom. */
 function eosSansType(plan){
   const t = new Map();
@@ -318,11 +428,20 @@ function majVoletEos(){
     const sans = eosSansType(plan), manque = sans.length;
     if(manque) d.insertAdjacentHTML("beforeend", eosListe("Partent en simple gradateur, faute de type", sans,
       t => `${eosNomT(t.e)} · ${t.e.ch} ch · circuit${t.cs.length > 1 ? "s" : ""} ${t.cs.slice(0, 8).join(", ")}${t.cs.length > 8 ? "…" : ""}`, true)
-      + `<p class="aide">Sur l'Eos, dans Patch, donner le bon type à un seul circuit de chaque ligne (par exemple le ${
+      + `<p class="aide">Chercher d'abord dans la bibliothèque ci-dessous. Si rien ne convient : sur l'Eos, dans Patch, donner le bon type à un seul circuit de chaque ligne (par exemple le ${
         sans[0].cs[0]}), puis lire la console ici : Patch reprend ce type et le pose sur les autres.</p>`);
     d.insertAdjacentHTML("beforeend", eosListe("Mode différent sur l'Eos", EOSECART, q => `${eosNomC(q.e)} : ${q.x.marque} ${q.x.type}, ${
       q.n} canaux sur l'Eos, ${q.e.ch} dans Patch`, true)
       + eosListe("Types repris de la console", EOSPRIS, q => `${eosNomT(q.e)} : ${q.nom}`));
+    if(EOSBI) d.append(el("p", "aide eos-bi", EOSBI));
+    else if(manque) d.append(bouton("Trouver les types dans la bibliothèque Eos", false, eosBiblio));
+    if(EOSBM) d.append(el("p", "aide", esc(EOSBM)));
+    sans.forEach(t => {
+      const l = (R.choix || {})[eosCleB(t.e.app, t.e.mode, t.e.ch)];
+      if(!l || EOSBI) return;
+      d.append(el("p", "aide", `<b>${esc(eosNomT(t.e))} · ${t.e.ch} ch</b> : toucher le bon type`));
+      l.forEach(n => d.append(bouton(esc(n.replace(/_/g, " ")), true, () => { R.types[eosCle(t.e)] = n; garder(); majVoletEos(); })));
+    });
     const dt = el("details", "eos-types", `<summary>Types dans la bibliothèque Eos${manque ? ` · ${manque} à nommer` : ""}</summary>
       <p class="aide">À saisir seulement si on connaît le nom exact : constructeur puis modèle, « Martin Mac_Aura_Standard ».</p>
       <datalist id="eos-dl">${[...new Set(((EOSL && EOSL.patch) || []).filter(x => x.marque && x.type)

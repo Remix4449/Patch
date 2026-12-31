@@ -8,7 +8,7 @@ OUT=build
 rm -rf "$OUT"; mkdir -p "$OUT/lib" "$OUT/classes" "$OUT/app"
 curl -sfL -o "$OUT/lib/json.jar"  https://repo1.maven.org/maven2/org/json/json/20240303/json-20240303.jar
 curl -sfL -o "$OUT/lib/kxml2.jar" https://repo1.maven.org/maven2/net/sf/kxml/kxml2/2.3.0/kxml2-2.3.0.jar
-PARTAGES="ArtNet Sacn Scanner Emetteur Rdm Rdmnet Broker Llrp Mdns NdiFlux SpeedHq PageWeb Eos Gdtf Mvr Regie"
+PARTAGES="ArtNet Sacn Scanner Emetteur Rdm Rdmnet Broker Llrp Mdns NdiFlux SpeedHq PageWeb Eos Biblio Gdtf Mvr Regie"
 SRC=$(find src -name '*.java')
 for c in $PARTAGES; do SRC="$SRC $A/java/fr/regie/patch/$c.java"; done
 CP="$OUT/lib/json.jar:$OUT/lib/kxml2.jar"
