@@ -1,12 +1,13 @@
 /* ---------------------------------------------------------------------------
    RDM : trouver les projecteurs derrière les nœuds Art-Net et les régler
-   (adresse DMX, mode, nom, identification), par deux chemins :
+   (adresse DMX, mode, nom, identification), par trois chemins :
    - Art-Net RDM (Rdm.java) : le nœud fait la découverte sur ses lignes et
      relaie nos questions ;
    - RDMnet (Rdmnet.java) : connexion à un broker, ou broker servi par le
      téléphone quand le réseau n'en a pas ; les passerelles y montrent leurs
-     ports et les projecteurs derrière.
-   Les deux chemins donnent la même fiche. La découverte LLRP (Llrp.java)
+     ports et les projecteurs derrière ;
+   - ACN (EtcAcn.java) : les nodes ETC Net3, comme le logiciel Concert.
+   Les trois chemins donnent la même fiche. La découverte LLRP (Llrp.java)
    reste à part : elle liste les appareils RDMnet, même sans broker.
 
    Dans un navigateur, window.Regie n'existe pas : on joue un petit parc de
@@ -43,6 +44,14 @@ const DEMO_RDMNET = [
 ].map(a => ({ ...a, identifie:false, lu:true, erreur:"" }));
 const DEMO_BROKER = { actif:false };
 
+/* Un node ETC Net3 : RDM en marche sur un port, coupé sur l'autre. */
+const DEMO_ETC = { info:"", nodes:[
+  { id:"demo", ip:"192.168.0.62", nom:"Passerelle cour", etat:"connecté", pret:true, travail:false, message:"",
+    sorties:[{ n:1, univers:2, rdm:0, nombre:0 }, { n:2, univers:3, rdm:1, nombre:1 }] }] };
+const DEMO_ETC_APP = { cle:"etc:demo/2/5253:00C5983D", uid:"5253:00C5983D", via:"ETC", ip:"192.168.0.62",
+  noeud:"Passerelle cour · port 2", univers:3, fabricant:"Robe", modele:"Modèle 00C5", nom:"", logiciel:"",
+  adresse:1, canaux:33, mode:3, modes:10, listeModes:[], identifie:false, lu:true, erreur:"" };
+
 const DEMO_LLRP = [
   { uid:"6574:00A10004", mac:"00:C0:16:4A:10:04", ip:"192.168.0.61", role:"appareil RDMnet" }
 ];
@@ -52,14 +61,15 @@ NET.rdm = {
   suivre(cb){
     if(!PONT) return sonder(() => ({ encours:false, attente:0, noeuds:2, demo:true,
       message:"Parc de démonstration",
-      appareils:DEMO_BROKER.actif ? [...DEMO_RDM, ...DEMO_RDMNET] : DEMO_RDM }), cb, 500);
+      appareils:[...DEMO_RDM, ...(DEMO_BROKER.actif ? DEMO_RDMNET : []),
+        ...(DEMO_ETC.nodes[0].sorties[1].rdm ? [DEMO_ETC_APP] : [])] }), cb, 500);
     return sonder(() => JSON.parse(PONT.rdmEtat()), cb, 600);
   },
   decouvrir(relancer){ if(PONT) try { PONT.rdmDecouvrir(!!relancer); } catch(e){} },
   relire(cle){ if(PONT) try { PONT.rdmRelire(cle); } catch(e){} },
   regler(cle, quoi, valeur){
     if(!PONT){
-      const a = [...DEMO_RDM, ...DEMO_RDMNET].find(x => x.cle === cle);
+      const a = [...DEMO_RDM, ...DEMO_RDMNET, DEMO_ETC_APP].find(x => x.cle === cle);
       if(!a) return;
       setTimeout(() => {
         a.erreur = "";
@@ -90,6 +100,12 @@ NET.rdm = {
   rdmnetDemarrer(){ if(!PONT){ DEMO_BROKER.actif = true; return; } try { PONT.rdmnetDemarrer(); } catch(e){} },
   rdmnetConnecter(adr){ if(!PONT){ DEMO_BROKER.actif = true; return; } try { PONT.rdmnetConnecter(adr); } catch(e){} },
   rdmnetArreter(){ if(!PONT){ DEMO_BROKER.actif = false; return; } try { PONT.rdmnetArreter(); } catch(e){} },
+  /* Nodes ETC : cb reçoit { info, nodes:[{ id, nom, ip, etat, pret, travail, message, sorties[] }] }. */
+  etc(cb){ return sonder(() => PONT ? JSON.parse(PONT.etcEtat()) : DEMO_ETC, cb, 700); },
+  etcRdm(id, n, on){
+    if(!PONT){ DEMO_ETC.nodes[0].sorties[n - 1].rdm = on ? 1 : 0; return; }
+    try { PONT.etcRdm(id, n, !!on); } catch(e){}
+  },
   /* Découverte LLRP (RDMnet). cb reçoit { encours, erreur, cibles[] }. */
   llrp(cb){
     if(!PONT) return simuler(cb, DEMO_LLRP, "cibles", 1);
@@ -138,8 +154,9 @@ function chevauchements(appareils){
 
 /* Un univers Art-Net et un univers sACN portant le même numéro ne sont pas le
    même : le groupe tient compte du chemin. */
-const groupeRdm = a => (a.via === "RDMnet" ? "N" : "A") + a.univers;
-const libelleGroupe = g => g[0] === "N" ? (g === "N0" ? "RDMnet" : "RDMnet U" + g.slice(1)) : "U" + g.slice(1);
+const groupeRdm = a => (a.via === "RDMnet" ? "N" : a.via === "ETC" ? "E" : "A") + a.univers;
+const libelleGroupe = g => g[0] === "N" ? (g === "N0" ? "RDMnet" : "RDMnet U" + g.slice(1))
+  : (g[0] === "E" ? "ETC U" : "U") + g.slice(1);
 
 /* ---------------------------- adressage en lot ---------------------------- */
 /* Deux façons de tout adresser d'un coup :
@@ -224,6 +241,9 @@ function vRdm(){
   const lot = el("div", "card lot-rdm");
   d.append(filtres, lot, fiche, liste);
 
+  const etc = el("div", "card");
+  d.append(etc);
+
   const net = el("div", "card");
   d.append(net);
 
@@ -232,6 +252,8 @@ function vRdm(){
     <p class="muted" style="margin:0 0 8px">Art-Net : le nœud doit avoir le RDM activé sur ses ports, et le
       port doit être en sortie DMX. « Relancer la découverte » demande au nœud de refaire le tour de ses
       lignes : comptez quelques secondes.</p>
+    <p class="muted" style="margin:0 0 8px">Nodes ETC Net3 : lus par le même chemin que Concert. Le RDM s'active
+      port par port dans la carte « Nodes ETC ».</p>
     <p class="muted" style="margin:0 0 8px">RDMnet : la passerelle doit avoir le RDMnet activé et chercher
       son broker dans la portée « default ». Un même projecteur peut apparaître deux fois s'il est vu par
       les deux chemins.</p>
@@ -240,6 +262,8 @@ function vRdm(){
       sortie le temps de changer de mode.</p>`;
   d.append(aide);
 
+  let ETC = { nodes:[] };
+  const demandes = new Set();
   let choisi = null, filtre = 0, dernier = [], sig = "", sigFiche = "";
 
   const peindreListe = e => {
@@ -260,7 +284,10 @@ function vRdm(){
     }) : []));
 
     if(!vus.length){
-      liste.replaceChildren(el("p", "muted", e.noeuds
+      const lus = ETC.nodes.flatMap(n => n.pret ? n.sorties : []);
+      liste.replaceChildren(el("p", "muted", lus.length && lus.every(s => s.rdm === 0)
+        ? "Le RDM est coupé sur tous les ports de vos nodes ETC. Activez-le dans la carte « Nodes ETC »."
+        : e.noeuds
         ? "Aucun appareil RDM rendu par les nœuds. Essayez « Relancer la découverte »."
         : "Aucun nœud Art-Net n'a répondu. En sACN, les projecteurs passent par RDMnet (carte plus bas) : "
           + "activez le RDMnet sur les passerelles."));
@@ -273,7 +300,7 @@ function vRdm(){
       const adr = !a.lu ? "…" : a.canaux && a.adresse <= 512 ? troisChiffres(a.adresse) : "—";
       const av = a.univers ? (a.via === "RDMnet" ? "N" : "U") + a.univers : "NET";
       b.innerHTML = `<span class="av">${av}</span>
-        <span class="g"><b>${esc(nomRdm(a))}</b><span>${esc([a.via === "RDMnet" ? "RDMnet" : "", a.fabricant,
+        <span class="g"><b>${esc(nomRdm(a))}</b><span>${esc([a.via === "Art-Net" ? "" : a.via, a.fabricant,
           a.nom ? a.modele : "", a.uid].filter(Boolean).join(" · "))}</span>
           ${conflits[a.cle] ? `<span class="alerte">Chevauche ${esc(conflits[a.cle].map(nomRdm).join(", "))}</span>` : ""}
           ${a.erreur ? `<span class="alerte">${esc(a.erreur)}</span>` : ""}</span>
@@ -281,6 +308,8 @@ function vRdm(){
       b.onclick = () => {
         toucher();
         choisi = choisi === a.cle ? null : a.cle;
+        // Un node ETC donne l'adresse d'emblée ; les noms se demandent à l'appareil.
+        if(choisi && a.via === "ETC" && !demandes.has(a.cle)){ demandes.add(a.cle); NET.rdm.relire(a.cle); }
         sig = ""; sigFiche = "";
         peindreListe(e); peindreFiche(e);
         if(choisi) fiche.scrollIntoView({ block:"nearest", behavior:"smooth" });
@@ -435,6 +464,31 @@ function vRdm(){
       ${a.erreur ? `<p class="alerte" style="margin:8px 0 0">${esc(a.erreur)}</p>` : ""}`;
   };
 
+  /* ----------------------------- nodes ETC ----------------------------- */
+  let sigEtc = "";
+  const peindreEtc = e => {
+    const s = JSON.stringify(e);
+    if(s === sigEtc) return;
+    sigEtc = s; ETC = { nodes:[], ...e }; sig = "";
+    const ns = [...ETC.nodes].sort((a, b) => (a.nom || a.ip).localeCompare(b.nom || b.ip));
+    etc.innerHTML = `<h4>Nodes ETC</h4>${e.info ? `<p class="muted" style="margin:0">${esc(e.info)}</p>` : ""}
+      ${ns.map(n => `<div style="margin-top:12px"><b>${esc(n.nom || n.ip)}</b>
+        <small class="muted"> ${esc(n.ip)} · ${esc(n.etat)}</small>
+        ${n.pret ? n.sorties.map(o => `<div class="kv" style="align-items:center"><span>Port ${o.n}${
+            o.univers > 0 ? " · U" + o.univers : ""}<br><small class="muted">${o.rdm < 0 ? "Lecture…"
+            : o.rdm ? `RDM activé · ${o.nombre} appareil${o.nombre > 1 ? "s" : ""}` : "RDM coupé"}</small></span>
+          <button class="pill" data-id="${esc(n.id)}" data-n="${o.n}" data-on="${o.rdm ? "" : "1"}" style="padding:12px"${
+            o.rdm < 0 || n.travail ? " disabled" : ""}>${n.travail ? "…" : o.rdm ? "Couper" : "Activer"}</button></div>`).join("") : ""}
+        ${n.message ? `<p class="alerte" style="margin:6px 0 0">${esc(n.message)}</p>` : ""}</div>`).join("")}`;
+    etc.querySelectorAll("button").forEach(b => b.onclick = () => {
+      toucher();
+      const n = ns.find(x => x.id === b.dataset.id), on = !!b.dataset.on;
+      if(confirm(`${on ? "Activer" : "Couper"} le RDM sur le port ${b.dataset.n} de ${n.nom || n.ip} ?`
+        + (on ? " À éviter pendant une représentation." : ""))) NET.rdm.etcRdm(n.id, +b.dataset.n, on);
+    });
+  };
+  const arretEtc = NET.rdm.etc(peindreEtc);
+
   /* ------------------------------ RDMnet ------------------------------ */
   /* La carte a deux parties : le broker, qui se repeint au fil de son état,
      et la découverte LLRP, qui se repeint à chaque réponse. Le champ d'adresse
@@ -518,7 +572,7 @@ function vRdm(){
   const arret = NET.rdm.suivre(e => {
     dernier = e.appareils || [];
     const univers = new Set(dernier.filter(a => a.univers).map(groupeRdm)).size;
-    tete.innerHTML = `<div class="kick">RDM · Art-Net${dernier.some(a => a.via === "RDMnet") ? " et RDMnet" : ""}</div>
+    tete.innerHTML = `<div class="kick">RDM · ${[...new Set(["Art-Net", ...dernier.map(a => a.via)])].join(", ")}</div>
       <h3>${dernier.length} appareil${dernier.length > 1 ? "s" : ""}</h3>
       <p>${esc(e.message || "")} ${marque(e.demo)}</p>
       <div class="stats"><div><b>${e.noeuds ?? 0}</b><span>Nœuds</span></div>
@@ -534,7 +588,7 @@ function vRdm(){
      encore, et il fallait revenir le chercher pour l'éteindre. */
   poser(() => {
     dernier.filter(a => a.identifie).forEach(a => NET.rdm.regler(a.cle, "identifier", "0"));
-    arret(); arretBroker(); if(arretLlrp) arretLlrp();
+    arret(); arretBroker(); arretEtc(); if(arretLlrp) arretLlrp();
   });
   return d;
 }
