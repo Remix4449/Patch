@@ -1186,6 +1186,71 @@
   .conv .formes .tri{margin-bottom:7px}
   .conv .formes .tri button{padding-left:4px;padding-right:4px}
   .conv .formes .tri:last-of-type{margin-bottom:12px}
+  /* ------------------------ patch sur grand écran ------------------------ */
+  /* iPad en paysage et Windows : la liste à gauche, et ce qui s'ouvrait en
+     volet reste à droite, sans fond ni animation. Les seuils sont ceux de
+     GRAND et LARGE, dans le script. Le téléphone ne change pas. */
+  .p-vide{display:none}
+  @media (min-width:700px){
+    body.patch-plein .shell{max-width:760px}
+    .pecr .p-bas .in{max-width:728px}
+    .p-volet:not(.tcd){max-width:760px;margin:0 auto}
+  }
+  @media (min-width:1000px) and (min-height:560px){
+    body.patch-plein{--pan:370px;--tete:65px;overflow:hidden}
+    body.patch-plein .shell{max-width:none;padding:0;min-height:0}
+    .pecr{height:100vh;height:100dvh;padding:0;display:flex;flex-direction:column}
+    .pecr .p-haut{position:static;margin:0;padding:0}
+    .p-haut>div{display:flex;flex-wrap:wrap;align-items:center;gap:0 10px;padding:0 16px;position:relative}
+    .p-haut>div::after{content:"";position:absolute;left:0;right:0;top:calc(var(--tete) - 1.5px);height:1.5px;background:var(--line)}
+    .p-haut>div::before{content:"";order:4;flex:0 0 100%;height:0}
+    .pecr .p-entete{display:contents}
+    .pecr .p-entete .bk,.pecr .p-titre{margin:10px 0 11px}
+    .pecr .p-titre{flex:1 1 0}
+    .pecr .p-titre b{font-size:21px}
+    .pecr .p-sal,.pecr .p-cor,.pecr .p-pdf{order:3}
+    .tl.mini{order:2;margin:0;padding:0;border:0;background:none;flex-wrap:nowrap;max-width:62%}
+    .tl.mini .ap{flex:0 1 auto}
+    .tl.mini .hl{flex:0 1 auto;min-width:0;min-height:44px}
+    .tl:not(.mini){order:5;flex:0 0 calc(100% - var(--pan));margin:10px 0 0}
+    .pecr .ongl{order:6;flex:0 0 calc(100% - var(--pan));margin:12px 0 0}
+    .pecr .ongl button{font-size:13px}
+    #p-liste{flex:1;min-height:0;margin:12px var(--pan) 71px 0;padding:0 16px;overflow-y:auto}
+    .pecr .p-bas{right:var(--pan);padding:10px 16px}
+    .pecr .p-bas .in{max-width:none;gap:10px}
+    .p-fond{display:none}
+    .p-vide,.p-volet,.p-volet.tcd{position:fixed;left:auto;right:0;top:var(--tete);bottom:0;width:var(--pan);
+        max-width:none;max-height:none;margin:0;padding-top:0;border:0;border-left:1.5px solid var(--line);
+        border-radius:0;box-shadow:none;background:var(--sur);transform:none;transition:none}
+    .p-vide{display:grid;place-items:center;padding:32px;text-align:center;color:var(--ink3);font-size:14px}
+    .p-volet .poignee{display:none}
+    .p-volet .tete{padding:10px 16px}
+    /* Une rangée, plusieurs colonnes : le mode et le repère ont leur place. */
+    .rg{padding:3px 10px 3px 12px;font-size:14px}
+    .rg .tx.cols{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1.2fr) minmax(0,.8fr);gap:12px;align-items:center}
+    .rg .tx.cols>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .rg .tx.cols b{font-size:14px}
+    .rg .tx.cols span{font-size:13px;color:var(--ink2)}
+    .pecr .pile[data-pile="a"]{display:flex;flex-wrap:wrap}
+    .pecr .pile[data-pile="a"]>*{flex:0 0 100%;order:5;min-width:0}
+    .pecr .pile[data-pile="a"]>h4{order:0}
+    .pecr .pile[data-pile="a"]>.tots{order:1;flex:1 1 0;padding:8px 0 8px 10px}
+    .pecr .pile[data-pile="a"]>.vue{order:2;flex:1 1 0;border-top:0;align-items:center}
+    .pecr .pile[data-pile="a"]>.manq{order:3}
+    .pecr .pile[data-pile="a"]>.types{order:3}
+    .pecr .pile[data-pile="a"]>.cu-us{order:4;display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:6px}
+    .pecr .pile .cu-us>p,.pecr .pile .cu-us>.cu-plan{grid-column:1/-1}
+    .pecr .pile .cu-us>p{display:none}
+    .pecr .pile .cu-us>.cu-u{margin:0}
+  }
+  /* Assez large pour les gradateurs à côté des appareils : plus d'onglets. */
+  @media (min-width:1400px) and (min-height:560px){
+    body.patch-plein{--pan:400px}
+    .pecr .ongl{display:none}
+    #p-liste{overflow:hidden}
+    #p-liste>div{display:grid;grid-template-columns:350px minmax(0,1fr);gap:16px;height:100%}
+    #p-liste .pile{overflow-y:auto;margin:0;align-content:flex-start;min-height:0}
+  }
 </style>
 <link rel="stylesheet" href="logistique.css">
 </head>
@@ -1437,7 +1502,7 @@ window.addEventListener("popstate", () => {
   /* Un volet de l'écran Patch (Relevé, Pupitre, fiche…) se ferme au retour
      d'Android, au lieu de quitter tout l'écran. On repose l'entrée retirée :
      les volets n'en posent pas, ils se ferment de vingt façons. */
-  if(volet){
+  if(volet && !GRAND.matches){
     fermerVolet();
     try { history.pushState({ n:PILE.length }, ""); } catch(e){ }
     return;
@@ -3413,6 +3478,11 @@ function routeEmission(etat){
 }
 
 /* ------------------------------ l'écran ---------------------------------- */
+/* iPad en paysage et Windows : volet fixe à droite ; LARGE ajoute la colonne des
+   gradateurs. Mêmes seuils que « patch sur grand écran » dans le CSS. */
+const GRAND = matchMedia("(min-width:1000px) and (min-height:560px)");
+const LARGE = matchMedia("(min-width:1400px) and (min-height:560px)");
+[GRAND, LARGE].forEach(m => m.addEventListener("change", () => { if($("#p-liste")) peindre(); }));
 let ONGLET = "tout";     // tout | app | grada — l'onglet survit aux rendus
 /* Le pupitre en barre part replié sur une ligne : déplié, il prenait deux
    rangées même plateau noir, et la liste n'avait plus que 41 % de l'écran. */
@@ -3449,6 +3519,7 @@ let fond = null, volet = null;
 function vPatch(){
   const d = el("div", "pecr");
   d.innerHTML = `<div class="p-haut" id="p-haut"></div><div id="p-liste"></div>
+    <div class="p-vide">Touchez un appareil ou un gradateur pour ouvrir sa fiche ici.</div>
     <div class="p-bas"><div class="in" id="p-bas"></div></div>`;
   /* Quitter l'écran relâche le flux et referme ce qui traîne : on ne laisse
      pas un gradateur allumé derrière soi. */
@@ -3459,6 +3530,14 @@ function vPatch(){
     peindre();
     if(S.route.v === "tel" && !VOLET) ouvrirVolet("relever");
     if(S.route.v === "tcd" && !VOLET) ouvrirVolet("dmx");
+    /* Sur grand écran, la fiche a sa place : elle part sur le premier appareil. */
+    if(S.route.v === "dmx" && !VOLET && GRAND.matches){
+      const x = appareils()[0];
+      if(x){
+        if(ONGLET === "tout") ONGLET = "app";
+        ouvrirVolet("fiche", { t:"a", n:x.n });
+      }
+    }
   });
   return d;
 }
@@ -3554,8 +3633,8 @@ function peindre(){
    champ en cours de frappe ne perde le curseur. */
 function majListe(){
   const d = el("div");
-  if(ONGLET === "tout" || ONGLET === "grada") d.append(pileGradas());
-  if(ONGLET === "tout" || ONGLET === "app") d.append(pileApps());
+  if(LARGE.matches || ONGLET === "tout" || ONGLET === "grada") d.append(pileGradas());
+  if(LARGE.matches || ONGLET === "tout" || ONGLET === "app") d.append(pileApps());
   $("#p-liste").replaceChildren(d);
   sauverPatchs();
 }
@@ -3647,14 +3726,17 @@ function barreTele(){
    — c'est ce qu'on cherche —, la désignation, l'adresse, et l'ampoule qui
    allume. Toucher la rangée ouvre sa fiche : l'allumer au moindre appui
    envoyait une lyre à fond quand on voulait seulement regarder. */
-function rangee({ cle, circuit, titre, sous, u, adr, allume, nomLampe, onFiche, onLampe }){
+function rangee({ cle, circuit, titre, sous, cols, u, adr, allume, nomLampe, onFiche, onLampe }){
   const coche = SELM && SELM.has(cle);
   const d = el("div", "rg cliquable" + (allume ? " on" : "") + (SELM ? " choix" : "") + (coche ? " choisi" : ""));
   const c = el("button", "cc" + (circuit ? "" : " vide"), esc(circuit || "?"));
   c.setAttribute("aria-label", circuit ? `Circuit ${circuit}, modifier` : "Attribuer un circuit");
   c.onclick = e => { e.stopPropagation(); if(SELM) basculerSel(cle, d); else onFiche(true); };
   d.append(c);
-  d.insertAdjacentHTML("beforeend", `<span class="tx"><b>${esc(titre)}</b>${sous ? `<span>${esc(sous)}</span>` : ""}</span>
+  d.insertAdjacentHTML("beforeend", cols && GRAND.matches
+    ? `<span class="tx cols"><b>${esc(titre)}</b>${cols.map(t => `<span>${esc(t)}</span>`).join("")}</span>
+    <span class="dm">U${esc(String(u))}<b>${esc(String(adr))}</b></span>`
+    : `<span class="tx"><b>${esc(titre)}</b>${sous ? `<span>${esc(sous)}</span>` : ""}</span>
     <span class="dm">U${esc(String(u))}<b>${esc(String(adr))}</b></span>`);
   if(SELM){
     d.setAttribute("role", "checkbox");
@@ -3692,6 +3774,8 @@ function rangee({ cle, circuit, titre, sous, u, adr, allume, nomLampe, onFiche, 
 
 /* ------------------------- sélection pour supprimer ------------------------ */
 function entrerSel(cle){
+  /* Sans fond derrière le volet, la corbeille s'atteint fiche ouverte. */
+  if(volet) fermerVolet(true);
   SELM = new Set(cle ? [cle] : []);
   peindre();
 }
@@ -3830,6 +3914,7 @@ function rangG(n){
     }
   });
   r.dataset.g = n;
+  if(VOLET === "fiche" && GRAND.matches && CIBLE.t === "g" && CIBLE.n === n) r.classList.add("pointe");
   return r;
 }
 
@@ -3877,7 +3962,8 @@ function majRangG(...ns){
 function pileApps(){
   const liste = appareils();
   const ko = collisions(liste);
-  const vise = VOLET === "attr" ? (liste[IA] || {}).n : null;
+  const vise = VOLET === "attr" ? (liste[IA] || {}).n
+    : VOLET === "fiche" && GRAND.matches && CIBLE.t === "a" ? CIBLE.n : null;
   const rangs = liste.map(x => {
     const c = circuitApp(x.n);
     const r = rangee({
@@ -3886,6 +3972,8 @@ function pileApps(){
       titre:`${courtNom(x.app)} n° ${x.n}`,
       sous:[repApp(x.n), x.mode || x.ch + " ch", valeursApp(x), ko.has(x.n) ? "chevauchement" : ""]
         .filter(Boolean).join(" · "),
+      cols:[[ko.has(x.n) ? "chevauchement" : "", x.mode || x.ch + " ch", valeursApp(x)].filter(Boolean).join(" · "),
+            repApp(x.n)],
       u:x.u, adr:x.adr,
       allume:!!(HL && HL.n === x.n), nomLampe:`${courtNom(x.app)} n° ${x.n}`,
       onFiche:focus => ouvrirVolet("fiche", { t:"a", n:x.n, focus }),
@@ -3909,6 +3997,7 @@ function pileApps(){
   if(liste.length > 1) plus.push(choixVue());
   if(liste.length) plus.push(placesUnivers(liste));
   h.after(...plus);
+  p.dataset.pile = "a";
   return p;
 }
 
