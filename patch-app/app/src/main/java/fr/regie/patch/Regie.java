@@ -28,7 +28,7 @@ public class Regie {
     private final NdiFlux flux = new NdiFlux();
     private final Maj maj;
     private final PageWeb pageWeb = new PageWeb();
-    private final Eos eos = new Eos();
+    private final Eos eos;
 
     private volatile String proto = "Art-Net";
     private volatile int univers = 1;
@@ -36,6 +36,7 @@ public class Regie {
     public Regie(MainActivity a) {
         act = a;
         reseau = new Reseau(a);
+        eos = new Eos(reseau);
         ndi = new Ndi(a);
         maj = a.maj;
         maj.demarrer();          // vérification au lancement, muette s'il n'y a rien

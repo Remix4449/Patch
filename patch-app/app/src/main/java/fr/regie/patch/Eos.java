@@ -42,6 +42,9 @@ class Eos {
     private volatile boolean stop = false;
     private volatile JSONArray patch = new JSONArray(), erreurs = new JSONArray();
     private volatile Socket prise;
+    private final Reseau reseau;
+
+    Eos(Reseau r) { reseau = r; }
 
     /* ------------------------------ commandes --------------------------- */
 
@@ -70,21 +73,49 @@ class Eos {
                 int port = PORT, i = h.lastIndexOf(':');
                 if (i > 0) { port = Integer.parseInt(h.substring(i + 1).trim()); h = h.substring(0, i).trim(); }
                 s.setTcpNoDelay(true);
-                s.connect(new InetSocketAddress(h, port), 4000);
+                try { s.connect(new InetSocketAddress(h, port), 4000); }
+                catch (IOException e) { throw new Joindre(pourquoi(e, h, port)); }
                 Lien l = new Lien(s);
                 if (lignes != null) ecrire(l, lignes);
                 patch = lirePatch(l);
                 etat = lignes == null ? "lu" : "fini";
-            } catch (java.net.ConnectException | SocketTimeoutException | java.net.NoRouteToHostException e) {
-                echec("console injoignable à cette adresse (éteinte, autre réseau, ou OSC fermé)");
             } catch (NumberFormatException e) {
                 echec("adresse mal écrite");
+            } catch (Joindre e) {
+                echec(e.getMessage());
             } catch (Exception e) {
                 echec(e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
             } finally { prise = null; }
         }, "eos");
         t.setDaemon(true);
         t.start();
+    }
+
+    private static class Joindre extends IOException { Joindre(String m) { super(m); } }
+
+    /**
+     * Dit laquelle des trois choses manque : le réseau, la console, ou l'OSC.
+     * Un refus de connexion ou un ping qui revient prouve que la console est là.
+     */
+    private String pourquoi(IOException e, String h, int port) {
+        String m = String.valueOf(e.getMessage()).toUpperCase(Locale.ROOT);
+        String osc = "l'OSC y est fermé. Le logiciel Eos doit être lancé ; dans ses réglages réseau, activer « UDP Strings & OSC » sur la bonne carte, "
+            + "puis OSC RX et OSC TX dans Show Control";
+        if (m.contains("REFUSED")) return "l'adresse " + h + " répond, mais refuse le port " + port + " : " + osc;
+        if (m.contains("EPERM") || m.contains("EACCES") || m.contains("NOT PERMITTED")) return "le téléphone bloque l'accès au réseau, VPN actif ?";
+        String ici = reseau == null || !reseau.pret() ? "pas de Wi-Fi sur le téléphone"
+            : "Patch est en " + reseau.ip + "/" + reseau.prefixe;
+        boolean la = false, dehors = false;
+        try {
+            InetAddress a = InetAddress.getByName(h);
+            if (reseau != null && reseau.pret())
+                dehors = !Rdmnet.memeReseau(a.getHostAddress(), reseau.ip, reseau.prefixe);
+            la = a.isReachable(2000);
+        } catch (Exception ignore) { }
+        if (la) return "l'adresse " + h + " répond, mais pas sur le port " + port + " : " + osc;
+        return "rien ne répond en " + h + " (" + ici + (dehors
+            ? "). Ce n'est pas le même réseau que la console : vérifier le Wi-Fi ou le masque"
+            : "). Vérifier que la console est allumée et son adresse dans Shell > Settings > Network");
     }
 
     private void echec(String m) { message = m; etat = "erreur"; }
