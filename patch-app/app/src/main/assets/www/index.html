@@ -6073,11 +6073,9 @@ function exporterFeuille(){
   const circuits = parCircuit();
 
   /* Une bande par univers, et dessous ses circuits dans l'ordre : ce qu'on
-     allume en tapant le circuit, gradateurs d'un côté, appareils de l'autre.
-     Un circuit qui a plusieurs gradateurs porte un badge ×n et un fond gris.
-     Une colonne vide pour tout l'univers est retirée. */
-  const z3 = v => String(v).padStart(3, "0");
-  const adr = (u, v) => `<span class="adr"><u>${u}·</u>${z3(v)}</span>`;
+     allume en tapant le circuit. Colonnes et adresses comme au patch de l'Eos :
+     Circ, Adresse (« 3/1-49 »), Type, Label, une ligne par gradateur ou appareil.
+     Un circuit qui a plusieurs gradateurs porte un badge ×n et un fond gris. */
   const pill = c => c ? `<span class="pc">${esc(c)}</span>` : `<span class="pc vide">?</span>`;
   const uG = n => (adrGrada(n) || {}).u;
   const univers = [...new Set([...releves.map(uG), ...liste.map(x => x.u)])]
@@ -6094,30 +6092,29 @@ function exporterFeuille(){
     const na = lc.reduce((s, c) => s + c.apps.length, 0);
     const nm = lc.filter(c => c.gradas.length > 1).length;
     const nc = lc.filter(c => c.circuit).length, ns = lc.length - nc;
-    const cols = "grid-template-columns:76pt 80pt " + (ng && na ? "1fr 1.5fr" : "1fr");
     const a = artnet(u), sa = sacn(u);
     const rangs = lc.map(c => {
       const plus = c.gradas.length > 1;
-      const rep = [(P.reperes || {})[c.circuit], ...c.gradas.map(noteGrada), ...c.apps.map(x => repApp(x.n))]
+      const label = v => [(P.reperes || {})[c.circuit], v]
         .filter(Boolean).filter((x, i, l) => l.indexOf(x) === i).join(", ");
-      return `<div class="lg${plus ? " multi" : ""}" style="${cols}">
+      const ligne = (adr, type, lab) =>
+        `<div class="el"><span class="adr">${adr}</span><span>${type}</span><span>${esc(lab)}</span></div>`;
+      return `<div class="lg${plus ? " multi" : ""}">
         <span>${pill(c.circuit)}${plus ? `<span class="fois">×${c.gradas.length}</span>` : ""}</span>
-        <span class="g">${esc(rep)}</span>
-        ${ng ? `<span class="${plus ? "pile" : ""}">${c.gradas.map(n => { const a = adrGrada(n);
+        <div>${c.gradas.map(n => { const a = adrGrada(n);
           /* L'adresse suffit ; le numéro ne s'ajoute que s'il en diffère. */
-          return `<span class="puce">${adr(u, a.canal)}${(a.u - P.reg.u) * 512 + a.canal === n ? ""
-            : ` <span class="g">G${n}</span>`}</span>`; }).join("") || '<span class="g">—</span>'}</span>` : ""}
-        ${na ? `<span class="pile">${c.apps.map(x => `<span class="puce"><b>${esc(courtNom(x.app))}</b>
-          <span class="g">${esc(x.mode || "")}</span> ${adr(u, x.adr)}<u> → ${z3(x.fin)}</u></span>`).join("")
-          || '<span class="g">—</span>'}</span>` : ""}
+          return ligne(`${u}/${a.canal}${(a.u - P.reg.u) * 512 + a.canal === n ? ""
+            : ` <span class="g">G${n}</span>`}`, "Dimmer", label(noteGrada(n))); }).join("")}${
+          c.apps.map(x => ligne(`${u}/${x.adr}${x.fin > x.adr ? "-" + x.fin : ""}`,
+            `${esc(courtNom(x.app))} <span class="g">${esc(x.mode || "")}</span>`,
+            label(repApp(x.n)))).join("")}</div>
       </div>`;
     }).join("");
     return `<div class="bande"><b>U${u}</b><span>Art-Net ${a.net}.${a.sub}.${a.uni} · sACN ${sa.ip}</span>
       <i>${[pl(nc, "circuit"), ng && pl(ng, "gradateur"), na && pl(na, "appareil"),
         ns && pl(ns, "appareil") + " sans circuit",
         nm && pl(nm, "circuit") + " à plusieurs gradateurs"].filter(Boolean).join(" · ")}</i></div>
-      <div class="lg tete" style="${cols}"><span>Circuit</span><span>Repère</span>${ng
-        ? "<span>Gradateurs</span>" : ""}${na ? "<span>Appareils</span>" : ""}</div>${rangs}`;
+      <div class="lg tete"><span>Circ</span><div class="el"><span>Adresse</span><span>Type</span><span>Label</span></div></div>${rangs}`;
   }).join("");
 
   const html = `<!doctype html><html lang="fr"><head><meta charset="utf-8">
@@ -6141,8 +6138,8 @@ function exporterFeuille(){
   .bande b{font-size:12pt}
   .bande span,.bande i{font-size:8.5pt;opacity:.85}
   .bande i{margin-left:auto;font-style:normal;text-align:right}
-  .lg{display:grid;gap:8pt;align-items:center;padding:2.6pt 4pt;border-bottom:.5pt solid #ddd;break-inside:avoid}
-  .lg.tete{font-size:7pt;letter-spacing:.08em;text-transform:uppercase;color:#666;
+  .lg{display:grid;grid-template-columns:76pt 1fr;gap:8pt;align-items:center;padding:2.6pt 4pt;border-bottom:.5pt solid #ddd;break-inside:avoid}
+  .lg.tete{font-size:9pt;color:#555;
            border-bottom:1pt solid #111;break-after:avoid}
   .lg.multi{background:#f1f1f1;box-shadow:inset 3pt 0 0 #111;
             -webkit-print-color-adjust:exact;print-color-adjust:exact}
@@ -6152,17 +6149,17 @@ function exporterFeuille(){
   .fois{display:inline-block;margin-left:4pt;background:#111;color:#fff;border-radius:99pt;font-size:8pt;
         font-weight:800;padding:1pt 5pt;vertical-align:middle;
         -webkit-print-color-adjust:exact;print-color-adjust:exact}
-  .pile{display:flex;flex-direction:column;gap:1pt}
-  .puce{font-variant-numeric:tabular-nums}
-  .adr{font-weight:600;font-variant-numeric:tabular-nums}
-  .adr u,.puce u{text-decoration:none;color:#999;font-weight:400}
+  .el{display:grid;grid-template-columns:92pt 1.2fr 1fr;gap:8pt;padding:.5pt 0}
+  .adr{font-variant-numeric:tabular-nums}
+  .lg:not(.tete) .adr{font-weight:600}
+  .adr .g{font-weight:400}
   .g{color:#666}
   footer{margin-top:12pt;font-size:8pt;color:#777;border-top:.5pt solid #ccc;padding-top:5pt}
 </style></head><body>
 <header>
   <div><h1>${esc(P.nom || "Patch")}</h1>
     <p class="legende"><span class="fois" style="margin:0 3pt 0 0">×2</span> et fond gris : circuit à
-      plusieurs gradateurs. Adresse : <span class="adr"><u>1·</u>012</span> = univers 1, adresse 12.</p>
+      plusieurs gradateurs. Adresse : <b>3/1-49</b> = univers 3, adresses 1 à 49.</p>
   <p class="legende">Salle (U1) : ${esc(texteSalle())}</p></div>
   <div class="meta">Spectacle : <b>${esc(P.nom || "Sans titre")}</b><br>Exporté le ${date}<br>Patch — inventaire régie<br>${esc(P.reg.proto)}</div>
 </header>
