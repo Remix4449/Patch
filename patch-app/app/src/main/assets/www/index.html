@@ -927,6 +927,15 @@
   .aj-bas .act.sec{flex:0 0 auto;width:auto;padding:14px 18px}
   .aj-bas .act.ok{flex:1;background:var(--tel)}
   .aj-bas .act.ok:disabled{opacity:.45;cursor:default}
+  .aj-menu{display:flex;flex-direction:column;gap:10px}
+  .aj-menu button,.aj-per{display:block;width:100%;min-height:64px;padding:12px 16px;border:1.5px solid var(--line);border-radius:14px;
+    background:var(--bg);text-align:left;color:var(--ink);cursor:pointer}
+  .aj-menu b,.aj-per b{display:block;font:700 16px/1.25 var(--body)}
+  .aj-menu small,.aj-per small{display:block;margin-top:3px;font:500 13px/1.35 var(--body);color:var(--ink2)}
+  .aj-menu .ok{border-color:var(--tel);background:var(--tel);color:var(--on);text-align:center}
+  .aj-menu button:disabled{opacity:.45;cursor:default}
+  .aj-per{margin-bottom:8px}
+  .aj-per.ko{border-color:var(--ko)}
   .aj-ln{display:flex;align-items:center;gap:6px;background:var(--bg);border:1.5px solid var(--line);
       border-radius:14px;padding:4px 4px 4px 0;margin-bottom:7px}
   .aj-ln.ko{border-color:var(--ko)}
@@ -3563,7 +3572,7 @@ let REPNS = [];
 let PAVE = null;         // frappe du pavé numérique ; null = pavé fermé
 let ABC = false;         // le circuit se tape au clavier du téléphone (« 12b », « face »)
 let IA = 0;              // rang de l'appareil en cours d'attribution
-let AJ = null;           // volet Ajouter : null = les groupes posés, {e:"choix"} le modèle, {e:"regle"} combien et où
+let AJ = null;           // volet Ajouter : null = le menu, {e:"choix"} le modèle, {e:"regle"} combien et où, {e:"perches"} puis {e:"perche", rep}
 let NOUVEAU = null;      // le formulaire d'un nouveau patch, quand il est ouvert
 let TU = 0;              // univers de l'adresse courante ; 0 = Pupitre jamais ouvert
 let TC = 1;              // canal de l'adresse courante
@@ -5467,15 +5476,19 @@ function retirerAppareil(x){
 /* Trois touches : un modèle du parc, une quantité, « Poser ». Le mode,
    l'univers, l'adresse et le repère ont une valeur par défaut qu'on ne touche
    que si besoin — l'ancien tableau demandait cinq champs par ligne. Les
-   appareils posés se montrent ensuite en une carte par groupe, qu'on touche
-   pour la reprendre. Les modes viennent de la bibliothèque, remplie à la main
+   appareils posés se montrent ensuite en une carte par groupe : on la
+   reprend par « Modifier une perche », jamais en ajoutant. Les modes viennent de la bibliothèque, remplie à la main
    ou par import GDTF depuis la fiche de l'appareil. */
 function majVoletAjouter(){
   const liste = appareils();
   if(AJ && AJ.e === "regle" && AJ.id && !P.lignes.some(l => l.id === AJ.id)) AJ = null;
-  volet.querySelector(".tete h3").textContent = !AJ ? "Ajouter des appareils"
-    : AJ.e === "choix" ? "Quel appareil ?" : courtNom(AJ.app);
-  volet.querySelector(".tete .cpt").textContent = pl(liste.length, "appareil");
+  if(AJ && AJ.e === "perche" && !liste.some(x => repApp(x.n) === AJ.rep)) AJ = { e:"perches" };
+  if(AJ && AJ.e === "perches" && !P.lignes.length) AJ = null;
+  volet.querySelector(".tete h3").textContent = !AJ ? "Appareils"
+    : AJ.e === "perches" ? "Modifier une perche" : AJ.e === "perche" ? AJ.rep || "Sans repère"
+    : AJ.e === "choix" ? (AJ.rep ? "Ajouter sur " + AJ.rep : "Quel appareil ?") : (AJ.id ? "Modifier · " : "Ajouter · ") + courtNom(AJ.app);
+  volet.querySelector(".tete .cpt").textContent = pl(AJ && AJ.e === "perche"
+    ? liste.filter(x => repApp(x.n) === AJ.rep).length : liste.length, "appareil");
   const c = volet.querySelector(".corps");
   /* Un champ encore actif lance son « change » en perdant le focus : on le
      laisse partir avant de reconstruire, pas pendant. */
@@ -5490,7 +5503,7 @@ function majVoletAjouter(){
     const go1 = el("button", "act", "Ouvrir les projecteurs du parc");
     go1.onclick = () => { fermerVolet(true); go({ v:"proj" }); };
     d.append(go1);
-  } else d = !AJ ? ajGroupes(liste) : AJ.e === "choix" ? ajChoix(liste) : ajRegle(liste);
+  } else d = !AJ ? ajMenu(liste) : AJ.e === "perches" ? ajPerches(liste) : AJ.e === "perche" ? ajPerche(liste) : AJ.e === "choix" ? ajChoix(liste) : ajRegle(liste);
   c.replaceChildren(d);
 }
 
@@ -5550,33 +5563,36 @@ function ajChoix(liste){
   q.oninput = () => { AJ.q = q.value; lister(); };
   lister();
   if(P.lignes.length){
-    const ret = el("button", "act sec", "Retour aux appareils posés");
-    ret.onclick = () => { AJ = null; majVoletAjouter(); };
+    const ret = el("button", "act sec", "Retour"), de = AJ.de;
+    ret.onclick = () => { AJ = ajRetour(de); majVoletAjouter(); };
     d.append(ret);
   }
   return d;
 }
 
 /* Un modèle déjà dans le patch reprend le mode de son dernier groupe ; la
-   ligne neuve va dans l'univers du dernier appareil, après ce qui s'y trouve. */
+   ligne neuve va dans l'univers du dernier appareil, après ce qui s'y trouve.
+   Depuis une perche, l'univers est celui de cette perche et le repère est mis. */
 function ajOuvrir(app, liste){
   const modes = BIB[app] || [];
   const avant = [...P.lignes].reverse().find(l => l.app === app);
+  const rep = AJ && AJ.rep || "", de = AJ && AJ.de;
+  const ici = rep ? liste.filter(x => repApp(x.n) === rep) : [], mes = ici.length ? ici : liste;
   const m = avant && (modes.find(x => x.nom === avant.mode) || !modes.length) ? avant : null;
   AJ = { e:"regle", id:null, app,
          mode:m ? m.mode : modes.length ? modes[0].nom : "",
          ch:m ? m.ch : modes.length ? modes[0].ch : 1,
-         nb:1, u:liste.length ? liste[liste.length - 1].u : 1, adr:null, rep:"", rep0:"" };
+         nb:1, u:mes.length ? mes[mes.length - 1].u : 1, adr:null, rep, rep0:"", de };
   majVoletAjouter();
 }
 
-function ajModifier(l, liste){
+function ajModifier(l, liste, de){
   const mes = liste.filter(x => x.ligne === l.id);
   const reps = [...new Set(mes.map(x => repApp(x.n)))];
   const rep = reps.length === 1 ? reps[0] : "";
   AJ = { e:"regle", id:l.id, app:l.app, mode:l.mode, ch:l.ch, nb:l.nb,
          u:mes.length ? mes[0].u : Math.max(1, l.u || 1),
-         adr:mes.length ? mes[0].adr : Math.max(1, l.adr || 1), rep, rep0:rep };
+         adr:mes.length ? mes[0].adr : Math.max(1, l.adr || 1), rep, rep0:rep, de };
   majVoletAjouter();
 }
 
@@ -5708,7 +5724,7 @@ function ajRegle(liste){
   d.querySelector(".aj-rep").append(champRepere(AJ.rep, v => { AJ.rep = v; }, "Repère des appareils"));
 
   d.querySelector(".aj-bas .sec").onclick = () => {
-    AJ = AJ.id || P.lignes.length ? null : { e:"choix", q:"" };
+    AJ = AJ.id || P.lignes.length ? ajRetour(AJ.de) : { e:"choix", q:"" };
     majVoletAjouter();
   };
   d.querySelector(".aj-bas .ok").onclick = () => {
@@ -5724,25 +5740,86 @@ function ajRegle(liste){
       id = idLigne();
       P.lignes.push(Object.assign({ id }, cible));
     }
-    if(AJ.rep !== AJ.rep0){
+    /* Un repère commun est reposé sur tout le groupe : une quantité augmentée
+       laissait les nouveaux sans repère, donc hors de la perche. */
+    if(AJ.rep || AJ.rep !== AJ.rep0){
       if(!P.repA) P.repA = {};
       appareils().filter(x => x.ligne === id).forEach(x => {
         if(AJ.rep) P.repA[x.n] = AJ.rep; else delete P.repA[x.n]; });
     }
-    AJ = null;
+    AJ = ajRetour(AJ.de);
     peindre();
   };
   return d;
 }
 
-/* 3. Ce qui est posé : une carte par groupe. La toucher la reprend ; ✕ la
-   retire, avec Annuler. Retirer un groupe renumérote les appareils suivants,
-   et leurs circuits les suivent. */
-function ajGroupes(liste){
+/* L'écran où l'on revient : la perche d'où l'on vient, sinon le menu. */
+const ajRetour = de => de == null ? null : { e:"perche", rep:de };
+
+/* Le menu du bouton Ajouter. Les groupes posés s'affichaient ici, et les
+   toucher les modifiait quand on croyait en ajouter : ajouter et modifier sont
+   maintenant deux chemins séparés dès le départ. */
+function ajMenu(liste){
+  const d = el("div", "aj-menu");
+  const b = (titre, sous, classe, faire) => {
+    const o = el("button", classe, `<b>${titre}</b>${sous ? `<small>${sous}</small>` : ""}`);
+    o.type = "button"; o.onclick = faire; d.append(o); return o;
+  };
+  b("Ajouter des appareils", "Ceux déjà posés ne bougent pas", null, () => { AJ = { e:"choix", q:"" }; majVoletAjouter(); })
+    .disabled = !PROJECTEURS.length;
+  b("Modifier une perche", "Quantité, mode, adresse, retirer", null, () => { AJ = { e:"perches" }; majVoletAjouter(); })
+    .disabled = !P.lignes.length;
+  b("Terminer", "", "ok", () => fermerVolet());
+  return d;
+}
+
+/* Les perches du patch, dans l'ordre des repères ; sans repère en dernier. */
+function ajPerches(liste){
+  const ko = collisions(liste), d = el("div", "aj"), par = new Map();
+  liste.forEach(x => { const k = repApp(x.n); if(!par.has(k)) par.set(k, []); par.get(k).push(x); });
+  const rang = k => { const i = REPERES.indexOf(k); return !k ? Infinity : i < 0 ? REPERES.length : i; };
+  [...par.keys()].sort((a, b) => rang(a) === rang(b) ? a.localeCompare(b) : rang(a) - rang(b)).forEach(k => {
+    const mes = par.get(k), nb = new Map();
+    mes.forEach(x => { const m = courtNom(x.app); nb.set(m, (nb.get(m) || 0) + 1); });
+    const o = el("button", "aj-per" + (mes.some(x => ko.has(x.n)) ? " ko" : ""),
+      `<b>${esc(k || "Sans repère")}</b><small>${[...nb].map(([m, n]) => n + " " + esc(m)).join(", ")} · ${
+        [...new Set(mes.map(x => "U" + x.u))].join(", ")}</small>`);
+    o.type = "button";
+    o.onclick = () => { AJ = { e:"perche", rep:k }; majVoletAjouter(); };
+    d.append(o);
+  });
+  const univ = [...new Set(liste.map(x => x.u))];
+  const tot = el("div", "aj-tot");
+  tot.innerHTML = `<div><b>${liste.length}</b><span>${liste.length > 1 ? "appareils" : "appareil"}</span></div>
+    <div><b>${univ.length}</b><span>univers</span></div>
+    <div${ko.size ? ' class="ko"' : ""}><b>${ko.size}</b><span>chevauch.</span></div>`;
+  d.append(tot);
+  if(univ.length){
+    const res = el("div", "kvs");
+    res.innerHTML = univ.map(u => {
+      const a = artnet(u), sa = sacn(u);
+      return `<div class="kv"><span>U${u}</span><b>${a.net}.${a.sub}.${a.uni} · ${sa.ip}</b></div>`;
+    }).join("");
+    d.append(res);
+  }
+  const bas = el("div", "aj-bas"), ret = el("button", "act sec", "Retour");
+  ret.type = "button";
+  ret.onclick = () => { AJ = null; majVoletAjouter(); };
+  bas.append(ret);
+  d.append(bas);
+  return d;
+}
+
+/* Une perche : une carte par groupe. La toucher la modifie ; ✕ la retire, avec
+   Annuler. Un groupe à cheval sur deux perches paraît sur les deux, avec son
+   nombre entier, car le modifier touche tout le groupe. */
+function ajPerche(liste){
   const ko = collisions(liste);
   const d = el("div", "aj");
+  const rep = AJ.rep, ici = liste.filter(x => repApp(x.n) === rep);
   P.lignes.forEach(l => {
     const mes = liste.filter(x => x.ligne === l.id);
+    if(!mes.some(x => repApp(x.n) === rep)) return;
     const enKo = mes.some(x => ko.has(x.n));
     const reps = [...new Set(mes.map(x => repApp(x.n)).filter(Boolean))];
     const r = el("div", "aj-ln" + (enKo ? " ko" : ""));
@@ -5753,7 +5830,7 @@ function ajGroupes(liste){
           mes[mes.length - 1].u !== mes[0].u ? "U" + mes[mes.length - 1].u + "·" : ""}${mes[mes.length - 1].fin}` : "—"}</span></button>
       ${enKo ? `<button type="button" class="lib">adresse libre</button>` : ""}
       <button type="button" class="x" aria-label="Retirer le groupe">✕</button>`;
-    r.querySelector(".m").onclick = () => ajModifier(l, liste);
+    r.querySelector(".m").onclick = () => ajModifier(l, liste, rep);
     r.querySelector(".x").onclick = () => {
       annulable(`${courtNom(l.app)} retirés`, () =>
         garderCircuits(() => { P.lignes = P.lignes.filter(y => y.id !== l.id); }));
@@ -5770,29 +5847,18 @@ function ajGroupes(liste){
     d.append(r);
   });
 
-  const univ = [...new Set(liste.map(x => x.u))];
-  const tot = el("div", "aj-tot");
-  tot.innerHTML = `<div><b>${liste.length}</b><span>${liste.length > 1 ? "appareils" : "appareil"}</span></div>
-    <div><b>${univ.length}</b><span>univers</span></div>
-    <div${ko.size ? ' class="ko"' : ""}><b>${ko.size}</b><span>chevauch.</span></div>`;
-  d.append(tot);
-  if(univ.length){
-    const res = el("div", "kvs");
-    res.innerHTML = univ.map(u => {
-      const a = artnet(u), sa = sacn(u);
-      return `<div class="kv"><span>U${u}</span><b>${a.net}.${a.sub}.${a.uni} · ${sa.ip}</b></div>`;
-    }).join("");
-    d.append(res);
-  }
-  const bas = el("div", "aj-bas");
-  const add = el("button", "act sec", "+ Autre appareil");
+  const chg = el("button", "act sec", rep ? "Changer de perche" : "Mettre un repère");
+  chg.type = "button";
+  chg.onclick = () => ouvrirVolet("rep", ici.map(x => x.n));
+  d.append(chg);
+  const bas = el("div", "aj-bas"), ret = el("button", "act sec", "Retour");
+  ret.type = "button";
+  ret.onclick = () => { AJ = { e:"perches" }; majVoletAjouter(); };
+  const add = el("button", "act ok", rep ? "+ Ajouter sur " + esc(rep) : "+ Ajouter");
   add.type = "button";
-  add.onclick = () => { AJ = { e:"choix", q:"" }; majVoletAjouter(); };
-  const fin = el("button", "act ok", "Terminer");
-  fin.type = "button";
-  fin.onclick = () => fermerVolet();
+  add.onclick = () => { AJ = { e:"choix", q:"", rep, de:rep }; majVoletAjouter(); };
+  bas.append(ret);
   if(PROJECTEURS.length) bas.append(add);
-  bas.append(fin);
   d.append(bas);
   return d;
 }
