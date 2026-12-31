@@ -14,6 +14,7 @@ let EOSR = null;                  // réglages, lus à la première ouverture
 let EOSL = null;                  // { patch, version, t } : le patch lu dans la console
 let EOSM = "", EOSE = null;       // message affiché ; état en cours (lecture, envoi)
 let EOSB = null;                  // bilan du dernier envoi
+let EOSPRIS = [], EOSECART = [];     // types repris de la console ; types dont le nombre de canaux ne va pas
 let EOSQ = {};                    // « circuit/partie/adresse » → circuits que la console dit occuper la place
 const EOS_FRAIS = 3 * 60 * 1000;  // au-delà, on relit la console avant d'écrire
 
@@ -148,12 +149,48 @@ function eosLignes(d, lu, ecraser){
     o.parti = true;
     libre += 512;
   });
-  faire.forEach(o => { if(!o.bonType) out.push({ cmd:`${qui(o.e)} Type ${o.e.type.join(" ")}` }); });
+  faire.forEach(o => { if(!o.bonType) out.push({ cmd:qui(o.e), c:o.e.c, p:o.e.p, type:o.e.type.join(" ") }); });
   faire.forEach(o => { if(!o.bonne || o.parti) out.push({ cmd:qui(o.e), c:o.e.c, p:o.e.p, adr:o.e.adr,
     ...(ecraser ? { ecrase:o.par.map(y => y.c) } : {}) }); });
   (ecraser ? d.nomsB : d.noms).forEach(o => out.push({ osc:`/eos/set/patch/${o.e.c}/label`, texte:o.e.nom }));
   return out;
 }
+
+/* Le type choisi à la main sur la console, pour un seul circuit, vaut pour
+   tous les appareils du même type et du même mode : le nom exact de la
+   bibliothèque est là, personne n'a à le recopier. Un nom saisi mais que la
+   console ne porte nulle part lui cède la place. */
+const eosDimmer = x => !x.type || /dimmer/i.test(x.type);
+function eosApprendre(lu){
+  const R = eosReg(), m = new Map(lu.map(x => [x.c + "/" + x.p, x])), pris = [];
+  const connus = new Set(lu.map(x => eosNorme(x.marque + x.type)));
+  EOSECART = [];
+  eosPlan().l.forEach(e => {
+    const x = m.get(e.c + "/" + e.p);
+    if(!e.app || !x || !x.adr || eosDimmer(x) || (e.type && connus.has(eosNorme(e.type.join(""))))) return;
+    const n = x.fin - x.adr + 1, k = eosCle(e);
+    if(n !== e.ch){ EOSECART.push({ e, x, n }); return; }
+    if(pris.some(q => q.k === k)) return;
+    const mot = s => eosTexte(s).replace(/ /g, "_");
+    pris.push({ k, e, nom:mot(x.marque) + " " + mot(x.type) });
+  });
+  pris.forEach(q => { R.types[q.k] = q.nom; });
+  if(pris.length) ecrireLocal(CLE_EOS, R);
+  EOSECART = EOSECART.filter(q => !R.types[eosCle(q.e)]);
+  EOSPRIS = pris;
+}
+/* Les types du patch que l'Eos recevra en gradateur, faute de nom. */
+function eosSansType(plan){
+  const t = new Map();
+  plan.l.forEach(e => {
+    if(!e.app || e.type) return;
+    const k = eosCle(e);
+    if(!t.has(k)) t.set(k, { e, cs:[] });
+    t.get(k).cs.push(e.c);
+  });
+  return [...t.values()];
+}
+const eosNomT = e => courtNom(e.app) + (e.mode ? " " + e.mode : "");
 
 function eosAppel(nom, ...args){
   if(!PONT || !PONT[nom]) return false;
@@ -180,11 +217,11 @@ const eosAvance = e => e.etat === "envoi"
 function eosLire(){
   const ip = eosReg().ip.trim();
   if(!ip){ EOSM = "Saisir d'abord l'adresse IP de la console."; majVoletEos(); return; }
-  EOSM = ""; EOSB = null; EOSL = null; EOSQ = {};
+  EOSM = ""; EOSB = null; EOSL = null; EOSQ = {}; EOSPRIS = []; EOSECART = [];
   if(!eosAppel("eosLire", ip)){ EOSM = "Disponible seulement dans l'application à jour."; majVoletEos(); return; }
   EOSE = "lecture";
   eosSuivre(e => {
-    if(e.etat === "lu") EOSL = { patch:e.patch, version:e.version, t:Date.now(), ip };
+    if(e.etat === "lu"){ EOSL = { patch:e.patch, version:e.version, t:Date.now(), ip }; eosApprendre(e.patch); }
     else EOSM = "Échec : " + (e.message || "pas de réponse");
   });
   majVoletEos();
@@ -196,17 +233,19 @@ function eosEcrire(ecraser){
     EOSL = null; EOSM = "La lecture de la console date : relire avant d'écrire."; majVoletEos(); return;
   }
   /* Tout est recalculé ici : le patch a pu bouger depuis l'affichage. */
-  const d = eosDiff(eosPlan(), EOSL.patch), lignes = eosLignes(d, EOSL.patch, ecraser);
+  const plan = eosPlan(), sans = eosSansType(plan);
+  const d = eosDiff(plan, EOSL.patch), lignes = eosLignes(d, EOSL.patch, ecraser);
   if(!lignes.length){ majVoletEos(); return; }
   if(ecraser){
     const l = d.bloques.map(o => `${eosNomC(o.e)} prend ${eosAdr(o.e.adr)}, dépatché : ${o.par.map(eosQui).join(", ")}`);
     if(!confirm(`Écraser dans l'Eos ${ip} ?\n\n${l.slice(0, 12).join("\n")}${l.length > 12 ? `\n… et ${l.length - 12} de plus` : ""
       }\n\nPatch ne peut pas revenir en arrière : enregistrer la conduite sur l'Eos avant.`)) return;
   } else if(!confirm(`Écrire dans l'Eos ${ip} ?\n\n${pl(d.neufs.length, "ajout")}, ${pl(d.change.length, "circuit modifié", "circuits modifiés")}, ${
-    pl(d.noms.length, "label")}.\n\nLa conduite ouverte sur la console est modifiée, et Patch ne peut pas revenir en arrière : l'enregistrer sur l'Eos avant.`)) return;
+    pl(d.noms.length, "label")}.${
+    sans.length ? `\n\n⚠ En simple gradateur, faute de type : ${sans.map(t => `${eosNomT(t.e)} (${pl(t.cs.length, "appareil")})`).join(", ")}.` : ""}\n\nLa conduite ouverte sur la console est modifiée, et Patch ne peut pas revenir en arrière : l'enregistrer sur l'Eos avant.`)) return;
   EOSM = ""; EOSB = null;
   if(!eosAppel("eosEnvoyer", ip, JSON.stringify(lignes))){ EOSM = "Envoi impossible depuis cette version."; majVoletEos(); return; }
-  EOSE = "envoi";
+  EOSE = "envoi"; EOSPRIS = [];
   EOSL = null;
   eosSuivre(e => {
     if(e.etat !== "fini"){ EOSM = "Arrêté : " + (e.message || "pas de réponse") + " Relire la console pour voir où elle en est."; return; }
@@ -276,9 +315,16 @@ function majVoletEos(){
   const types = new Map();
   plan.l.forEach(e => { if(e.app) types.set(eosCle(e), e); });
   if(types.size){
-    const manque = [...types.values()].filter(e => !e.type).length;
+    const sans = eosSansType(plan), manque = sans.length;
+    if(manque) d.insertAdjacentHTML("beforeend", eosListe("Partent en simple gradateur, faute de type", sans,
+      t => `${eosNomT(t.e)} · ${t.e.ch} ch · circuit${t.cs.length > 1 ? "s" : ""} ${t.cs.slice(0, 8).join(", ")}${t.cs.length > 8 ? "…" : ""}`, true)
+      + `<p class="aide">Sur l'Eos, dans Patch, donner le bon type à un seul circuit de chaque ligne (par exemple le ${
+        sans[0].cs[0]}), puis lire la console ici : Patch reprend ce type et le pose sur les autres.</p>`);
+    d.insertAdjacentHTML("beforeend", eosListe("Mode différent sur l'Eos", EOSECART, q => `${eosNomC(q.e)} : ${q.x.marque} ${q.x.type}, ${
+      q.n} canaux sur l'Eos, ${q.e.ch} dans Patch`, true)
+      + eosListe("Types repris de la console", EOSPRIS, q => `${eosNomT(q.e)} : ${q.nom}`));
     const dt = el("details", "eos-types", `<summary>Types dans la bibliothèque Eos${manque ? ` · ${manque} à nommer` : ""}</summary>
-      <p class="aide">Constructeur puis modèle, comme l'Eos les écrit : « Martin Mac_Aura_Standard ». Sans nom, l'appareil arrive en gradateur et son type se choisit sur la console.</p>
+      <p class="aide">À saisir seulement si on connaît le nom exact : constructeur puis modèle, « Martin Mac_Aura_Standard ».</p>
       <datalist id="eos-dl">${[...new Set(((EOSL && EOSL.patch) || []).filter(x => x.marque && x.type)
         .map(x => eosMot(x.marque) + " " + eosMot(x.type)))].map(t => `<option value="${esc(t)}">`).join("")}</datalist>`);
     dt.open = !!volet.dataset.types;
@@ -323,7 +369,7 @@ function majVoletEos(){
         + eosListe("Laissés de côté, adresse prise sur l'Eos", df.bloques, o => `${eosNomC(o.e)} en ${eosAdr(o.e.adr)} : occupée par ${o.par.map(eosQui).join(", ")}`, true));
       if(n) d.append(bouton("Écrire dans l'Eos", false, () => eosEcrire()));
       if(df.bloques.length) d.append(bouton(`Écraser ${pl(df.bloques.length, "adresse prise", "adresses prises")}`, true, () => eosEcrire(true)));
-      else if(!EOSB && !df.bloques.length && plan.l.length) d.insertAdjacentHTML("beforeend", `<p class="aide"><b>La console est déjà à jour.</b></p>`);
+      if(!n && !EOSB && !df.bloques.length && plan.l.length) d.insertAdjacentHTML("beforeend", `<p class="aide"><b>La console est déjà à jour.</b></p>`);
     }
   }
   d.append(aideRepliee("Sur l'Eos : Setup > System > Show Control > OSC, activer OSC RX et OSC TX, TCP en OSC 1.0 ; et dans "
