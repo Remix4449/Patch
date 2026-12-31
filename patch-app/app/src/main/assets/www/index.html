@@ -1417,7 +1417,7 @@ const MOTS = {
   haut:"nacelle pemp passerelle", mdg:"notice manuel fiche mode d'emploi",
   conv:"convertir conversion unite distance longueur metre pouce pied yard temperature celsius fahrenheit kelvin volume litre gallon m3 cube pave cylindre sphere cone pyramide",
   div:"materiel son video cable reseau console micro enceinte ajouter",
-  maj:"version theme sombre clair mise a jour apk"
+  maj:"version theme sombre clair mise a jour apk panda q visualiser"
 };
 /* Tout ce que l'accueil sait ouvrir, y compris les outils : taper « réseau »
    ou « patch » répondait « rien pour… » alors que la tuile était juste dessous. */
@@ -8784,11 +8784,104 @@ function carteTheme(){
   return c;
 }
 
+/* Patch et Q visualiser du Panda se mettent à jour d'ici, comme depuis leur
+   page d'accueil, avec le même code. Le PC relié dans « Ma salle » d'abord,
+   sinon l'adresse fixe du Panda. */
+const PANDA_IP = "10.101.101.50";
+const PANDA = { ip:"", rep:null, dit:"", ko:false, coupure:0, envoi:false };
+function cartePanda(){
+  const c = el("div", "card");
+  c.innerHTML = `<h4>Mises à jour du Panda</h4>
+    <div class="kv"><span>Patch</span><b id="pd-patch">…</b></div>
+    <div class="kv"><span>Q visualiser</span><b id="pd-qv">…</b></div>
+    <p class="muted" id="pd-dit" role="status" style="margin:12px 0 0"></p>
+    <div id="pd-form" hidden style="margin-top:12px">
+      <div class="f"><label for="pd-code">Code du Panda</label>
+        <input id="pd-code" type="password" inputmode="numeric" maxlength="8" autocomplete="off"></div>
+      <div class="tri" style="flex-wrap:wrap;margin:0">
+        <button data-pd="maj">Mettre à jour Patch</button>
+        <button data-pd="maj-qv">Mettre à jour Q visualiser</button></div>
+      <p class="muted" id="pd-note" style="margin:10px 0 0"></p></div>`;
+  const q = s => c.querySelector(s);
+  const date = v => v && v.date && !isNaN(new Date(v.date)) ? "version du " + new Date(v.date)
+    .toLocaleString("fr-FR", { day:"numeric", month:"long", hour:"2-digit", minute:"2-digit" }) : "sans numéro";
+  let minuteur = 0;
+
+  function peindre(){
+    const m = PANDA.rep, v = m && m.qv, neufP = !!(m && m.available), neufQ = !!(v && v.available);
+    q("#pd-patch").textContent = !m ? "—" : m.patch === false ? "pas installé"
+      : date(m.installed) + (neufP ? ", nouvelle version prête" : m.published ? ", à jour" : "");
+    q("#pd-qv").textContent = !m ? "—" : !v ? "avant 1.9.0"
+      : v.version + (neufQ ? ", " + v.published.version + " prête" : v.published ? ", à jour" : "");
+    const aide = !m ? "" : !m.codeSet ? "Choisis d'abord un code sur le Panda, avec l'icône Q visualiseur du Bureau."
+      : !v ? "Q visualiser doit d'abord être installé à la main en version 1.9.0 ou plus."
+      : !v.keySet ? "La clé GitHub de Q visualiser manque : elle s'enregistre sur le Panda."
+      : v.info || (m.patch !== false && !m.published ? "Le Panda n'a pas accès à internet." : "");
+    const t = m && m.step ? m.step + "…" : PANDA.dit || (m && (m.error || m.message)) || aide;
+    q("#pd-dit").textContent = t; q("#pd-dit").hidden = !t;
+    q("#pd-dit").style.color = !(m && m.step) && (PANDA.dit ? PANDA.ko : m && m.error) ? "var(--ko)" : "";
+    q("#pd-form").hidden = !m || !m.codeSet || !!m.step || !(neufP || neufQ);
+    q('[data-pd="maj"]').hidden = !neufP;
+    q('[data-pd="maj-qv"]').hidden = !neufQ;
+    c.querySelectorAll("[data-pd]").forEach(b => b.disabled = PANDA.envoi);
+    q("#pd-note").textContent = (neufP ? "Patch se coupe environ 30 secondes sur tous les écrans. " : "")
+      + (neufQ ? "Q visualiser coupe tous ses écrans et la sortie vidéo environ une minute, et remet les chronos à zéro. " : "")
+      + "Jamais pendant un spectacle.";
+  }
+
+  function demander(ordre, code){
+    clearTimeout(minuteur);
+    const pc = (typeof SYNC !== "undefined" && SYNC.adresse ? SYNC.adresse() : "").replace(/^https?:\/\//, "").replace(/[:/].*$/, "");
+    const ips = PANDA.ip ? [PANDA.ip] : [...new Set([pc, PANDA_IP].filter(x => /^\d+(\.\d+){3}$/.test(x)))];
+    const essai = i => NET.panda(ips[i], ordre, code, e => {
+      if(ordre) PANDA.envoi = false;
+      const ok = e.rep && typeof e.rep.managed === "boolean";
+      if(!ok && !ordre && i + 1 < ips.length){ essai(i + 1); return; }
+      let suite = 20000;
+      if(!ok){
+        suite = 4000;
+        if(Date.now() < PANDA.coupure){ PANDA.dit = "Q visualiser redémarre, l'état revient tout seul…"; PANDA.ko = false; }
+        else {
+          PANDA.dit = ordre ? "Pas de réponse à l'ordre. L'état va se relire tout seul : attends avant de recommencer."
+                            : "Panda injoignable : est-il allumé, et le téléphone sur le Wi-Fi CONGO ?";
+          PANDA.ko = true; PANDA.rep = null; PANDA.ip = "";
+        }
+      } else if(!e.rep.managed){
+        PANDA.dit = "Ce PC n'a pas été installé avec l'installateur de Q visualiser."; PANDA.ko = true; PANDA.rep = null; PANDA.ip = "";
+      } else {
+        PANDA.ip = e.adresse; PANDA.rep = e.rep;
+        PANDA.dit = e.rep.refused || ""; PANDA.ko = !!e.rep.refused;
+        if(e.rep.step) suite = 1500; else PANDA.coupure = 0;
+        if(/^Installation : Q visualiser/.test(e.rep.step || "")) PANDA.coupure = Date.now() + 240000;
+      }
+      if(!c.isConnected) return;   // l'écran a changé : on arrête de demander
+      peindre();
+      minuteur = setTimeout(() => { if(c.isConnected) demander("", ""); }, suite);
+    });
+    essai(0);
+  }
+
+  c.querySelectorAll("[data-pd]").forEach(b => b.onclick = () => {
+    const code = q("#pd-code").value;
+    toucher();
+    if(!/^\d{4,8}$/.test(code)){ PANDA.dit = "Tape le code du Panda (4 à 8 chiffres)."; PANDA.ko = true; peindre(); return; }
+    q("#pd-code").value = "";
+    PANDA.envoi = true; PANDA.dit = "Ordre envoyé…"; PANDA.ko = false; peindre();
+    demander(b.dataset.pd, code);
+  });
+  peindre();
+  if(!PANDA.rep){ q("#pd-dit").hidden = false; q("#pd-dit").textContent = "Recherche du Panda…"; }
+  minuteur = setTimeout(() => demander("", ""), 50);
+  return c;
+}
+
 function vMaj(){
   const d = el("div");
   const ecran = el("div");
   ecran.id = "maj-ecran";
-  d.append(bar("Application"), ecran, carteTheme());
+  d.append(bar("Application"), ecran);
+  if(NET.natif && !window.PATCH_PC) d.append(cartePanda());
+  d.append(carteTheme());
   NET.maj.verifier();          // sans effet si une vérification tourne déjà
   setTimeout(peindreMaj);
   return d;

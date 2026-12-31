@@ -154,6 +154,21 @@ const NET = {
     installer(){ if(PONT) try { PONT.majInstaller(); } catch(e){} }
   },
 
+  /* Mises à jour du Panda, par Q visualiser. Sans ordre, lit l'état.
+     cb reçoit une fois { adresse, erreur, rep }. */
+  panda(ip, ordre, code, cb){
+    if(!PONT || !PONT.pandaDemander) return;
+    const lire = () => { try { return JSON.parse(PONT.pandaEtat()); } catch(e){ return { encours:true }; } };
+    const avant = lire();
+    if(avant.encours){ setTimeout(() => NET.panda(ip, ordre, code, cb), 300); return; }
+    PONT.pandaDemander(ip, ordre, code);
+    const attendre = () => {
+      const e = lire();
+      if(e.encours || e.tour === avant.tour) setTimeout(attendre, 200); else cb(e);
+    };
+    setTimeout(attendre, 100);
+  },
+
   /* Impression : boîte d'impression Android, qui sait enregistrer en PDF. */
   imprimer(html, nom){
     if(!PONT) return false;
