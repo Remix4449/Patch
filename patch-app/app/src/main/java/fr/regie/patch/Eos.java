@@ -199,7 +199,7 @@ class Eos {
 
     private void ecrire(Lien l, JSONArray lignes) throws Exception {
         total = lignes.length();
-        forme = -1;
+        forme = -1; formeType = -1;
         touche(l, "live");
         String live = prefixe(taper(l, "Chan 1", false));
         touche(l, "patch");
@@ -223,6 +223,7 @@ class Eos {
                     boolean adr = o.has("adr");
                     String cmd = o.getString("cmd");
                     Msg m = adr ? adresser(l, cmd, o.getInt("c"), o.getInt("p"), o.getInt("adr"), pat)
+                                : o.has("type") ? typer(l, cmd, o.getInt("c"), o.getInt("p"), o.getString("type"), pat)
                                 : taper(l, cmd + " #", true);
                     if (m == null) throw new IOException("la console ne répond plus, arrêt après " + i + " lignes sur " + total);
                     if (!prefixe(m).equals(pat))
@@ -284,8 +285,44 @@ class Eos {
         return echo(l, true);
     }
 
+    private int formeType = -1;
+
+    /**
+     * Donne son type à un circuit : en toutes lettres, sinon par la touche Type.
+     * Un nom absent de la bibliothèque est ignoré sans un mot par la console :
+     * seule la relecture dit si le type est pris.
+     */
+    private Msg typer(Lien l, String qui, int c, int p, String type, String pat) throws Exception {
+        Msg der = null;
+        for (int f = 0; f < 2; f++) {
+            if (formeType >= 0 && f != formeType) continue;
+            if (stop) throw new IOException("arrêté");
+            Msg m;
+            if (f == 0) m = taper(l, qui + " Type " + type + " #", true);
+            else {
+                taper(l, qui, false);
+                appui(l, "type");
+                l.envoyer("/eos/user/" + UTILISATEUR + "/cmd", type + " #");
+                m = echo(l, true);
+            }
+            if (m != null && !prefixe(m).equals(pat)) return m;      // l'appelant arrête tout
+            if (m != null) der = m;
+            if (formeType >= 0) return der;
+            Msg x = lire(l, c, p);
+            if (x != null && norme(x.texte(3) + x.texte(4)).equals(norme(type))) { formeType = f; return m; }
+        }
+        return der;
+    }
+
+    private static String norme(String s) { return s.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", ""); }
+
     /** L'adresse que la console donne à cette partie de circuit, -1 sans réponse. */
     private int adresseLue(Lien l, int c, int p) throws IOException {
+        Msg m = lire(l, c, p);
+        return m == null ? -1 : m.entier(5);
+    }
+
+    private Msg lire(Lien l, int c, int p) throws IOException {
         pause(l, 100);
         String la = "/eos/out/get/patch/" + c + "/" + p;
         l.envoyer("/eos/get/patch/" + c + "/" + p);
@@ -293,10 +330,9 @@ class Eos {
         while (System.currentTimeMillis() < fin) {
             Msg m = l.recevoir(300);
             if (m == null) continue;
-            if (m.adr.equals(la)) return 0;
-            if (m.adr.startsWith(la + "/list/0/")) return m.entier(5);
+            if (m.adr.equals(la) || m.adr.startsWith(la + "/list/0/")) return m;
         }
-        return -1;
+        return null;
     }
 
     private static boolean refusee(Msg m) {
