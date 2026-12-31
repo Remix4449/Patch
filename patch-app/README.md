@@ -66,6 +66,12 @@ Quelques détails qui ont leur importance :
   rejette s'il ne correspond pas, puis revérifie au retour de l'écran
   d'installation d'Android.
 
+**Le Panda aussi.** Le même écran montre les versions de Patch et de Q visualiser
+installées sur le Panda, et les met à jour avec le code choisi sur le Panda. Le
+téléphone n'envoie que l'ordre et le code à Q visualiser (port 8484, 1.9.0 ou plus) :
+c'est le Panda qui télécharge et vérifie. L'adresse est celle du PC relié dans
+« Ma salle », sinon 10.101.101.50. Voir `Panda.java` et `cartePanda()`.
+
 ## Ce que fait l'application
 
 | Écran | Fonctionnement |

@@ -28,6 +28,7 @@ public class Regie {
     private final NdiFlux flux = new NdiFlux();
     private final Maj maj;
     private final PageWeb pageWeb = new PageWeb();
+    private final Panda panda = new Panda();
     private final Eos eos;
 
     private volatile String proto = "Art-Net";
@@ -534,6 +535,12 @@ public class Regie {
 
     @JavascriptInterface
     public String majEtat() { return maj.etat(); }
+
+    @JavascriptInterface
+    public void pandaDemander(String ip, String ordre, String code) { panda.demander(ip, ordre, code); }
+
+    @JavascriptInterface
+    public String pandaEtat() { return panda.etat(); }
 
     /* ----------------------- page web privée (Access) ------------------- */
 
