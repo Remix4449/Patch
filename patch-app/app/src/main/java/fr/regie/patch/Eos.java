@@ -115,7 +115,7 @@ class Eos {
         if (la) return "l'adresse " + h + " répond, mais pas sur le port " + port + " : " + osc;
         return "rien ne répond en " + h + " (" + ici + (dehors
             ? "). Ce n'est pas le même réseau que la console : vérifier le Wi-Fi ou le masque"
-            : "). Vérifier que la console est allumée et son adresse dans Shell > Settings > Network");
+            : "). Vérifier que la console est allumée et son adresse dans Shell > Settings > Network. Eos Nomad sur PC : autoriser Eos dans le pare-feu Windows");
     }
 
     private void echec(String m) { message = m; etat = "erreur"; }
