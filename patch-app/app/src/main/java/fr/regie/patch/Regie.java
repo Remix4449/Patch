@@ -23,6 +23,7 @@ public class Regie {
     private final Emetteur emetteur = new Emetteur(art, sacn);
     private final Rdm rdm = new Rdm(art);
     private final Rdmnet rdmnet = new Rdmnet(rdm);
+    private final EtcAcn etc = new EtcAcn(rdm);
     private final Llrp llrp = new Llrp();
     private final Ndi ndi;
     private final NdiFlux flux = new NdiFlux();
@@ -439,6 +440,44 @@ public class Regie {
         } catch (Exception e) { return "{}"; }
     }
 
+    /** Nodes ETC Net3 (ACN). L'appel lance la lecture et la garde en vie : elle s'arrête 15 s après le dernier. */
+    @JavascriptInterface
+    public String etcEtat() {
+        etc.suivre();
+        try {
+            JSONArray l = new JSONArray();
+            for (EtcAcn.Node n : etc.nodes.values()) {
+                JSONObject j = new JSONObject();
+                j.put("id", n.cid);
+                j.put("ip", n.ip);
+                j.put("nom", n.nom);
+                j.put("etat", n.etat);
+                j.put("pret", n.pret());
+                j.put("travail", n.travail);
+                j.put("message", n.message);
+                JSONArray p = new JSONArray();
+                for (EtcAcn.Sortie s : n.sorties) {
+                    JSONObject k = new JSONObject();
+                    k.put("n", s.n);
+                    k.put("univers", s.univers);
+                    k.put("rdm", s.rdm);
+                    k.put("nombre", s.nombre);
+                    p.put(k);
+                }
+                j.put("sorties", p);
+                l.put(j);
+            }
+            JSONObject o = new JSONObject();
+            o.put("info", etc.info);
+            o.put("nodes", l);
+            return o.toString();
+        } catch (Exception e) { return "{}"; }
+    }
+
+    /** Active ou coupe le RDM d'une sortie d'un node ETC. */
+    @JavascriptInterface
+    public void etcRdm(String id, int sortie, boolean on) { etc.reglerRdm(id, sortie, on); }
+
     @JavascriptInterface
     public void llrpDecouvrir() { llrp.decouvrir(reseau.ip); }
 
@@ -658,6 +697,7 @@ public class Regie {
     public void stopAll() {
         emetteur.arreter();
         rdmnet.toutArreter();
+        etc.arreter();
         scan.arreter();
         ndi.arreter();
         flux.fermer();

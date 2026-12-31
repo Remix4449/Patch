@@ -10,7 +10,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 /**
- * RDM (E1.20), par deux chemins.
+ * RDM (E1.20), par trois chemins.
  *
  * Art-Net : le nœud fait la découverte sur ses lignes DMX et nous rend la
  * liste des UID (ArtTodData), puis relaie nos questions et nos réglages à
@@ -20,6 +20,9 @@ import java.util.concurrent.TimeUnit;
  * appareil connecté au broker, ses ports (E1.37-7, ENDPOINT_LIST) et les
  * projecteurs vus derrière chacun (ENDPOINT_RESPONDERS). Les questions et les
  * réglages sont ensuite les mêmes qu'en Art-Net.
+ *
+ * ACN (EtcAcn) : les passerelles ETC Net3, comme le fait Concert. Le node tient
+ * lui-même la fiche de base de chaque appareil.
  *
  * Le travail passe par une seule file : une question part, on attend sa
  * réponse, puis la suivante. Une ligne DMX ne porte qu'un échange RDM à la
@@ -84,6 +87,7 @@ public class Rdm {
         Reponse echanger(Appareil a, int tn, int cc, int pid, byte[] pd);
     }
     public volatile Transport rdmnet;
+    volatile EtcAcn etc;
 
     public Rdm(ArtNet a) {
         art = a;
@@ -119,7 +123,7 @@ public class Rdm {
         ouvrier.start();
     }
 
-    private void planifier(Runnable r) { lancerOuvrier(); encours = true; file.offer(r); }
+    void planifier(Runnable r) { lancerOuvrier(); encours = true; file.offer(r); }
 
     public int enAttente() { return file.size(); }
 
@@ -255,6 +259,7 @@ public class Rdm {
     private void lireTout(String uid) {
         Appareil a = appareils.get(uid);
         if (a == null) return;
+        if ("ETC".equals(a.via)) { lireEtc(a); return; }
         byte[] r = demander(a, GET, DEVICE_INFO, new byte[0]);
         if (r == null) { a.lu = true; return; }
         if (r.length >= 19) {
@@ -273,15 +278,53 @@ public class Rdm {
         if ((t = demander(a, GET, IDENTIFY_DEVICE, new byte[0])) != null && t.length >= 1) a.identifie = t[0] != 0;
         for (int m = 1; m <= a.modes && m <= 64; m++) {
             if (a.listeModes.containsKey(m)) continue;
-            byte[] d = demander(a, GET, DMX_PERSONALITY_DESCRIPTION, new byte[] { (byte) m });
-            if (d == null || d.length < 3) continue;
-            Mode md = new Mode();
-            md.numero = d[0] & 255;
-            md.canaux = u16(d, 1);
-            md.nom = d.length > 3 ? new String(d, 3, d.length - 3, java.nio.charset.StandardCharsets.US_ASCII).trim() : "";
-            a.listeModes.put(md.numero, md);
+            lireMode(a, m);
         }
         a.lu = true;
+    }
+
+    private boolean lireMode(Appareil a, int m) {
+        byte[] d = demander(a, GET, DMX_PERSONALITY_DESCRIPTION, new byte[] { (byte) m });
+        if (d == null || d.length < 3) return false;
+        Mode md = new Mode();
+        md.numero = d[0] & 255;
+        md.canaux = u16(d, 1);
+        md.nom = d.length > 3 ? new String(d, 3, d.length - 3, java.nio.charset.StandardCharsets.US_ASCII).trim() : "";
+        a.listeModes.put(md.numero, md);
+        return true;
+    }
+
+    /**
+     * Le node ETC donne déjà adresse, canaux et mode ; seuls les textes se
+     * demandent à l'appareil. Un texte sans réponse n'est pas une panne.
+     */
+    private void lireEtc(final Appareil a) {
+        EtcAcn e = etc;
+        if (e == null || !e.rafraichir(a)) return;
+        byte[] t;
+        if ((t = demander(a, GET, MANUFACTURER_LABEL, new byte[0])) != null && t.length > 0) a.fabricant = texte(t);
+        if ((t = demander(a, GET, DEVICE_MODEL_DESCRIPTION, new byte[0])) != null && t.length > 0) a.modele = texte(t);
+        if ((t = demander(a, GET, DEVICE_LABEL, new byte[0])) != null) a.nom = texte(t);
+        if ((t = demander(a, GET, SOFTWARE_VERSION_LABEL, new byte[0])) != null) a.logiciel = texte(t);
+        a.erreur = "";
+        modeSuivant(a);
+    }
+
+    /** Un mode par tour de file : un réglage demandé pendant ce temps passe entre deux. */
+    private void modeSuivant(final Appareil a) {
+        for (int m = 1; m <= a.modes && m <= 64; m++) {
+            if (a.listeModes.containsKey(m)) continue;
+            final int n = m;
+            planifier(new Runnable() {
+                public void run() {
+                    String avant = a.erreur;
+                    boolean ok = lireMode(a, n);
+                    a.erreur = avant;
+                    if (ok) modeSuivant(a);
+                }
+            });
+            return;
+        }
     }
 
     /* ------------------------------ réglages ----------------------------- */
@@ -301,6 +344,9 @@ public class Rdm {
                     if ("adresse".equals(quoi)) {
                         int v = Integer.parseInt(valeur.trim());
                         if (v < 1 || v > 512) { a.erreur = "adresse hors de 1-512"; return; }
+                        if ("ETC".equals(a.via) && a.canaux > 0 && v + a.canaux - 1 > 512) {
+                            a.erreur = "adresse " + (513 - a.canaux) + " au maximum pour " + a.canaux + " canaux"; return;
+                        }
                         pid = DMX_START_ADDRESS; pd = new byte[] { (byte) (v >> 8), (byte) v };
                     } else if ("mode".equals(quoi)) {
                         pid = DMX_PERSONALITY; pd = new byte[] { (byte) Integer.parseInt(valeur.trim()) };
@@ -315,6 +361,11 @@ public class Rdm {
                 byte[] r = demander(a, SET, pid, pd);
                 if (r == null) return;                  // l'erreur est déjà posée
                 if (pid == IDENTIFY_DEVICE) { a.identifie = pd[0] != 0; return; }
+                if ("ETC".equals(a.via)) {              // le node vient de confirmer
+                    if (etc != null) etc.rafraichir(a);
+                    if (pid == DEVICE_LABEL) a.nom = texte(pd);
+                    return;
+                }
                 lireTout(uid);
             }
         });
@@ -335,6 +386,9 @@ public class Rdm {
             if ("RDMnet".equals(a.via)) {
                 Transport t = rdmnet;
                 r = t == null ? Reponse.echec("RDMnet arrêté") : t.echanger(a, tn, cc, pid, pd);
+            } else if ("ETC".equals(a.via)) {
+                Transport t = etc;
+                r = t == null ? Reponse.echec("nodes ETC arrêtés") : t.echanger(a, tn, cc, pid, pd);
             } else r = echangerArtNet(a, tn, cc, pid, pd);
             if (r == null) { essai++; continue; }
             if (r.statut != null) { a.erreur = r.statut; return null; }
