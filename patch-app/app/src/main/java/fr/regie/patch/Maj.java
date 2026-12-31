@@ -330,7 +330,7 @@ public class Maj {
      */
     private HttpURLConnection ouvrirPublie(String adresse) throws Exception {
         for (int essai = 1; ; essai++) {
-            HttpURLConnection c = repondre(adresse);
+            HttpURLConnection c = internet(adresse, null);
             int code = c.getResponseCode();
             if (code == 200) return c;
             try { c.disconnect(); } catch (Exception ignore) { }
@@ -347,11 +347,15 @@ public class Maj {
      * actif, Android interdit de passer à côté du tunnel (« Binding socket to
      * network … failed: EPERM »). On passe alors au réseau suivant, et en
      * dernier au réseau par défaut, sans liaison.
+     *
+     * `plage` (« bytes=0-99 ») ne demande qu'un morceau du fichier ; null pour
+     * le fichier entier.
      */
-    private HttpURLConnection repondre(String adresse) throws Exception {
+    HttpURLConnection internet(String adresse, String plage) throws Exception {
         Exception derniere = null;
         for (Network n : reseauxInternet()) {
             HttpURLConnection c = ouvrir(adresse, n);
+            if (plage != null) c.setRequestProperty("Range", plage);
             try {
                 c.getResponseCode();
                 return c;

@@ -30,6 +30,7 @@ public class Regie {
     private final PageWeb pageWeb = new PageWeb();
     private final Panda panda = new Panda();
     private final Eos eos;
+    private final Biblio biblio;
 
     private volatile String proto = "Art-Net";
     private volatile int univers = 1;
@@ -40,6 +41,7 @@ public class Regie {
         eos = new Eos(reseau);
         ndi = new Ndi(a);
         maj = a.maj;
+        biblio = new Biblio(maj);
         maj.demarrer();          // vérification au lancement, muette s'il n'y a rien
         // Le Wi-Fi arrive souvent après l'application, et peut changer en cours de
         // route : on repointe les deux protocoles au lieu de rester sur l'état
@@ -568,6 +570,16 @@ public class Regie {
 
     @JavascriptInterface
     public String eosEtat() { return eos.etat(); }
+
+    /** Les noms de la bibliothèque de l'Eos, lus sur le site d'ETC. */
+    @JavascriptInterface
+    public void eosBiblio() { biblio.lire(); }
+
+    @JavascriptInterface
+    public String eosBiblioEtat() { return biblio.etat(); }
+
+    @JavascriptInterface
+    public String eosBiblioNoms() { return biblio.noms(); }
 
     /* ------------------------- impression et GDTF ----------------------- */
 
