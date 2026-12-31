@@ -33,6 +33,8 @@ jobs:
           java-version: '21'
       - name: Compiler
         shell: bash
+        env:
+          PATCH_VERSION: ${{ github.run_number }}
         run: patch-windows/construire.sh
       - name: Empaqueter (Patch.bat avec son Java)
         shell: bash
@@ -46,7 +48,10 @@ jobs:
             --output sortie/Patch/runtime
           cp -r app sortie/Patch/app
           cp ../Patch.bat ../LISEZMOI.txt sortie/Patch/
-          cd sortie && 7z a -tzip ../patch-windows.zip Patch > /dev/null
+          (cd sortie && 7z a -tzip ../patch-windows.zip Patch > /dev/null)
+          # Fiche lue par Q visualiser : version publiée, et empreinte pour vérifier le zip téléchargé
+          sed "s/}\$/,\"sha256\":\"$(sha256sum patch-windows.zip | cut -d' ' -f1)\"}/" app/version.json > patch-windows.json
+          cat patch-windows.json
       - name: Publier
         shell: bash
         env:
@@ -58,4 +63,4 @@ jobs:
               --notes "Dézipper, lancer Patch\\Patch.bat, puis ouvrir sur l'iPad l'adresse affichée." \
               $([ "$TAG" = windows-essai ] && echo --prerelease)
           fi
-          gh release upload "$TAG" patch-windows/build/patch-windows.zip --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" patch-windows/build/patch-windows.zip patch-windows/build/patch-windows.json --repo "$GITHUB_REPOSITORY" --clobber

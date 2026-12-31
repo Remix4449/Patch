@@ -14,7 +14,7 @@ Les patchs, le parc et les prêts sont gardés sur le PC
 Recharger la page sur l'autre écran pour voir les changements faits ailleurs.
 
 Si Q visualiser tourne sur le même PC, un bouton « Retour » en bas à gauche
-ramène à sa page d'accueil.
+ramène à sa page d'accueil. C'est aussi là que Patch se met à jour.
 
 Carte réseau : Patch choisit d'abord une carte en 2.x.x.x ou 10.x.x.x.
 Pour en imposer une : Patch.bat --ip 192.168.1.20
