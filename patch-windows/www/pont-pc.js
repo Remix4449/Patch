@@ -38,6 +38,29 @@
     }).catch(() => {});
   });
 
+  /* Page d'accueil commune : elle est servie par Q visualiser, sur le même PC
+     (port 8484, ou celui que l'accueil donne dans ?accueil=). Le bouton
+     « Retour » n'apparaît que si elle répond : ailleurs, rien ne change. */
+  let accueil = new URLSearchParams(location.search).get("accueil");
+  try {
+    if(/^\d{1,5}$/.test(accueil || "")) sessionStorage.setItem("accueil", accueil);
+    else accueil = sessionStorage.getItem("accueil") || "8484";
+  } catch(e){ accueil = accueil || "8484"; }
+  window.addEventListener("load", () => {
+    const adresse = "http://" + location.hostname + ":" + accueil + "/";
+    fetch(adresse + "api/accueil", { cache:"no-store" }).then(r => r.json()).then(o => {
+      const barre = document.querySelector(".tabbar .in");
+      if(o.accueil !== "q-visualiser" || !barre) return;
+      const a = document.createElement("a");
+      a.className = "tb";
+      a.href = adresse;
+      a.textContent = "‹ Retour";
+      a.setAttribute("aria-label", "Retour à la page d'accueil commune");
+      a.style.textDecoration = "none";
+      barre.prepend(a);
+    }).catch(() => {});
+  });
+
   let file = Promise.resolve();
   function envoyer(o){
     const corps = JSON.stringify(o);
