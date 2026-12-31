@@ -1,0 +1,397 @@
+package fr.regie.patch;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Dialogue avec une console ETC Eos : lecture du patch, envoi de lignes de
+ * commande dans l'écran Patch, réveil par le réseau.
+ *
+ * OSC sur TCP, port 3032, paquets précédés de leur longueur (OSC 1.0) : le
+ * réglage d'origine de l'Eos. Tout passe par un utilisateur OSC à part
+ * (UTILISATEUR), qui a sa propre ligne de commande et son propre affichage :
+ * l'écran de la console ne bouge pas.
+ *
+ * Le danger est qu'une ligne de patch arrive dans l'écran Live, où « Chan 5 At
+ * 50 » allume un projecteur. On ouvre donc Patch, on vérifie sur l'écho de la
+ * ligne de commande que l'affichage a changé, et on revérifie à chaque ligne ;
+ * au moindre doute on s'arrête.
+ */
+class Eos {
+    static final int PORT = 3032, UTILISATEUR = 9;
+    private static final String LIGNE = "/eos/out/user/" + UTILISATEUR + "/cmd";
+
+    private volatile String etat = "repos", message = "", version = "", reveil = "";
+    private volatile int fait = 0, total = 0;
+    private volatile boolean stop = false;
+    private volatile JSONArray patch = new JSONArray(), erreurs = new JSONArray();
+    private volatile Socket prise;
+
+    /* ------------------------------ commandes --------------------------- */
+
+    /** Lit le patch de la console, sans rien y changer. */
+    void lire(String adresse) { lancer(adresse, null); }
+
+    /** Tape les lignes (tableau JSON de { cmd } ou { osc, texte }), puis relit le patch. */
+    void envoyer(String adresse, String lignes) {
+        try { lancer(adresse, new JSONArray(lignes)); }
+        catch (Exception e) { if (!occupe()) { etat = "erreur"; message = "liste illisible"; } }
+    }
+
+    void annuler() { stop = true; }
+
+    private boolean occupe() { return "lecture".equals(etat) || "envoi".equals(etat); }
+
+    private synchronized void lancer(final String adresse, final JSONArray lignes) {
+        if (occupe()) return;
+        etat = lignes == null ? "lecture" : "envoi";
+        message = ""; fait = 0; total = 0; stop = false;
+        patch = new JSONArray(); erreurs = new JSONArray();
+        Thread t = new Thread(() -> {
+            try (Socket s = new Socket()) {
+                prise = s;
+                String h = adresse.trim();
+                int port = PORT, i = h.lastIndexOf(':');
+                if (i > 0) { port = Integer.parseInt(h.substring(i + 1).trim()); h = h.substring(0, i).trim(); }
+                s.setTcpNoDelay(true);
+                s.connect(new InetSocketAddress(h, port), 4000);
+                Lien l = new Lien(s);
+                if (lignes != null) ecrire(l, lignes);
+                patch = lirePatch(l);
+                etat = lignes == null ? "lu" : "fini";
+            } catch (java.net.ConnectException | SocketTimeoutException | java.net.NoRouteToHostException e) {
+                echec("console injoignable à cette adresse (éteinte, autre réseau, ou OSC fermé)");
+            } catch (NumberFormatException e) {
+                echec("adresse mal écrite");
+            } catch (Exception e) {
+                echec(e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+            } finally { prise = null; }
+        }, "eos");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void echec(String m) { message = m; etat = "erreur"; }
+
+    String etat() {
+        try {
+            return new JSONObject().put("etat", etat).put("message", message).put("version", version)
+                .put("fait", fait).put("total", total).put("patch", patch).put("erreurs", erreurs)
+                .put("reveil", reveil).toString();
+        } catch (Exception e) { return "{}"; }
+    }
+
+    void fermer() {
+        stop = true;
+        Socket s = prise;
+        if (s != null) try { s.close(); } catch (IOException ignore) { }
+    }
+
+    /* ------------------------------- lecture ---------------------------- */
+
+    private JSONArray lirePatch(Lien l) throws Exception {
+        l.envoyer("/eos/get/version");
+        l.envoyer("/eos/get/patch/count");
+        int n = -1;
+        long fin = System.currentTimeMillis() + 4000;
+        while (n < 0 && System.currentTimeMillis() < fin) {
+            Msg m = l.recevoir(300);
+            if (m == null) continue;
+            if (m.adr.equals("/eos/out/get/version")) version = m.texte(0);
+            if (m.adr.equals("/eos/out/get/patch/count")) n = m.entier(0);
+        }
+        if (n < 0) throw new IOException("la console accepte la connexion mais ne répond pas : "
+            + "activer OSC RX et OSC TX (Setup > System > Show Control > OSC)");
+        if ("lecture".equals(etat)) { total = n; fait = 0; }
+        JSONArray r = new JSONArray();
+        List<String> parts = new ArrayList<>();     // parties à demander en plus
+        java.util.Set<String> vus = new java.util.HashSet<>();
+        for (int i = 0; i < n; i += 40) {
+            List<String> dem = new ArrayList<>();
+            for (int k = i; k < Math.min(n, i + 40); k++) dem.add("index/" + k);
+            lot(l, dem, r, vus, parts);
+        }
+        parts.removeAll(vus);
+        for (int i = 0; i < parts.size(); i += 40)
+            lot(l, parts.subList(i, Math.min(parts.size(), i + 40)), r, vus, null);
+        return r;
+    }
+
+    private void lot(Lien l, List<String> dem, JSONArray r, java.util.Set<String> vus, List<String> parts)
+            throws Exception {
+        for (String d : dem) {
+            if (d.startsWith("index/")) l.envoyer("/eos/get/patch/index", Integer.parseInt(d.substring(6)));
+            else l.envoyer("/eos/get/patch/" + d);
+        }
+        int recus = 0;
+        long dernier = System.currentTimeMillis();
+        while (recus < dem.size() && System.currentTimeMillis() - dernier < 2500) {
+            if (stop) throw new IOException("arrêté");
+            Msg m = l.recevoir(300);
+            if (m == null || !m.adr.startsWith("/eos/out/get/patch/")) continue;
+            String[] c = m.adr.split("/");          // "", eos, out, get, patch, circuit, partie, list, i, n
+            /* « /eos/out/get/patch/12/1 » sans liste : la place existe, vide. */
+            if (c.length <= 7 && !"count".equals(c[c.length - 1])) { recus++; continue; }
+            if (c.length < 10 || !"list".equals(c[7]) || !"0".equals(c[8]) || m.args.size() < 6) continue;
+            dernier = System.currentTimeMillis();
+            recus++;
+            String cle = c[5] + "/" + c[6];
+            if (!vus.add(cle)) continue;
+            int adr = m.entier(5), nb = m.args.size() > 20 ? m.entier(19) : 1, fin = m.args.size() > 20 ? m.entier(20) : adr;
+            r.put(new JSONObject().put("c", Integer.parseInt(c[5])).put("p", Integer.parseInt(c[6]))
+                .put("nom", m.texte(2)).put("marque", m.texte(3)).put("type", m.texte(4))
+                .put("adr", adr).put("fin", Math.max(adr, fin)));
+            if ("lecture".equals(etat)) fait = r.length();
+            if (parts != null) for (int p = 2; p <= nb; p++) parts.add(c[5] + "/" + p);
+        }
+        /* Une lecture partielle ferait passer un circuit pour libre. */
+        if (recus < dem.size()) throw new IOException("lecture incomplète du patch de la console, réessayer");
+    }
+
+    /* ------------------------------- écriture --------------------------- */
+
+    private void ecrire(Lien l, JSONArray lignes) throws Exception {
+        total = lignes.length();
+        touche(l, "live");
+        String live = prefixe(taper(l, "Chan 1", false));
+        touche(l, "patch");
+        touche(l, "patch");
+        String pat = prefixe(taper(l, "Chan 2", false));
+        String bas = pat.toLowerCase(Locale.ROOT);
+        if (live.isEmpty() || pat.isEmpty() || pat.equals(live) || bas.startsWith("live") || bas.startsWith("blind")) {
+            nettoyer(l);
+            throw new IOException(live.isEmpty() && pat.isEmpty()
+                ? "la console ne renvoie pas sa ligne de commande : activer OSC TX. Rien n'a été écrit."
+                : "l'écran Patch de la console ne s'est pas ouvert (« " + pat + " »). Rien n'a été écrit.");
+        }
+        try {
+            for (int i = 0; i < lignes.length(); i++) {
+                if (stop) throw new IOException("arrêté après " + i + " lignes sur " + total);
+                JSONObject o = lignes.getJSONObject(i);
+                if (o.has("osc")) {
+                    l.envoyer(o.getString("osc"), o.optString("texte"));
+                    pause(l, 40);
+                } else {
+                    Msg m = taper(l, o.getString("cmd") + " #", true);
+                    if (m == null) throw new IOException("la console ne répond plus, arrêt après " + i + " lignes sur " + total);
+                    if (!prefixe(m).equals(pat))
+                        throw new IOException("la console a quitté l'écran Patch, arrêt après " + i + " lignes sur " + total);
+                    String t = m.texte(0);
+                    if (m.entier(1) == 1 || t.contains("Error") || t.contains("Confirm"))
+                        erreurs.put(new JSONObject().put("cmd", o.getString("cmd")).put("reponse", t));
+                }
+                fait = i + 1;
+            }
+        } finally { nettoyer(l); }
+    }
+
+    private void nettoyer(Lien l) {
+        try {
+            l.envoyer("/eos/user/" + UTILISATEUR + "/newcmd", "");
+            touche(l, "live");
+        } catch (Exception ignore) { }
+    }
+
+    private void touche(Lien l, String nom) throws IOException {
+        l.envoyer("/eos/user/" + UTILISATEUR + "/key/" + nom, 1f);
+        l.envoyer("/eos/user/" + UTILISATEUR + "/key/" + nom, 0f);
+        pause(l, 250);
+    }
+
+    /** Jette ce qui arrive pendant ms. */
+    private void pause(Lien l, long ms) throws IOException {
+        long fin = System.currentTimeMillis() + ms, r;
+        while ((r = fin - System.currentTimeMillis()) > 0) l.recevoir((int) r);
+    }
+
+    /**
+     * Tape une ligne et rend son dernier écho : la console en envoie plusieurs
+     * (ligne vidée, puis tapée, puis validée), on attend donc 120 ms de calme.
+     */
+    private Msg taper(Lien l, String cmd, boolean valide) throws IOException {
+        l.envoyer("/eos/user/" + UTILISATEUR + "/newcmd", cmd);
+        Msg der = null;
+        boolean ko = false;
+        long fin = System.currentTimeMillis() + 2000;
+        while (System.currentTimeMillis() < fin) {
+            Msg m = l.recevoir(der == null ? 300 : 120);
+            if (m == null) { if (der != null) break; continue; }
+            if (!m.adr.equals(LIGNE)) continue;
+            /* Une erreur passagère compte même si un écho propre la suit. */
+            if (valide && (m.entier(1) == 1 || m.texte(0).contains("Error"))) { der = m; ko = true; }
+            else if (!ko) der = m;
+        }
+        return der;
+    }
+
+    /** « Patch Channel: Chan 5 » → « Patch Channel ». */
+    private static String prefixe(Msg m) {
+        if (m == null) return "";
+        String t = m.texte(0);
+        int i = t.indexOf(':');
+        return i < 0 ? "" : t.substring(0, i).trim();
+    }
+
+    /* ------------------------------- réveil ----------------------------- */
+
+    /** Wake-on-LAN : six FF puis seize fois l'adresse MAC, en diffusion sur le port 9. */
+    void reveiller(final String mac, final String ip, final String diffusion) {
+        reveil = "envoi";
+        final byte[] m = mac(mac);
+        if (m == null) { reveil = "adresse MAC mal écrite"; return; }
+        Thread t = new Thread(() -> {
+            byte[] p = new byte[102];
+            for (int i = 0; i < 6; i++) p[i] = (byte) 0xFF;
+            for (int i = 6; i < 102; i++) p[i] = m[i % 6];
+            int partis = 0;
+            String err = "";
+            /* Lié à la carte du réseau lumière : sur un PC à deux cartes, la
+               diffusion partirait sinon par la mauvaise. */
+            try (DatagramSocket s = ip == null || ip.isEmpty() ? new DatagramSocket()
+                    : new DatagramSocket(new InetSocketAddress(ip, 0))) {
+                s.setBroadcast(true);
+                for (int k = 0; k < 3; k++) {
+                    for (String d : new String[]{ "255.255.255.255", diffusion }) {
+                        if (d == null || d.isEmpty()) continue;
+                        try { s.send(new DatagramPacket(p, p.length, InetAddress.getByName(d), 9)); partis++; }
+                        catch (Exception e) { err = String.valueOf(e.getMessage()); }
+                    }
+                    Thread.sleep(150);
+                }
+            } catch (Exception e) { err = String.valueOf(e.getMessage()); }
+            reveil = partis > 0 ? "ok" : "rien n'est parti : " + err;
+        }, "eos-reveil");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    static byte[] mac(String s) {
+        String h = s == null ? "" : s.replaceAll("[\\s:.\\-]", "");
+        if (!h.matches("[0-9a-fA-F]{12}")) return null;
+        byte[] r = new byte[6];
+        for (int i = 0; i < 6; i++) r[i] = (byte) Integer.parseInt(h.substring(2 * i, 2 * i + 2), 16);
+        return r;
+    }
+
+    /* -------------------------------- OSC ------------------------------- */
+
+    static class Msg {
+        String adr = "";
+        final List<Object> args = new ArrayList<>();
+        String texte(int i) { return i < args.size() ? String.valueOf(args.get(i)) : ""; }
+        int entier(int i) {
+            Object o = i < args.size() ? args.get(i) : null;
+            return o instanceof Number ? ((Number) o).intValue() : Boolean.TRUE.equals(o) ? 1 : 0;
+        }
+    }
+
+    private static class Lien {
+        final Socket s;
+        final DataInputStream in;
+        final OutputStream out;
+        /* Ce qui est lu d'un paquet encore incomplet : un délai dépassé au
+           milieu ne doit pas décaler la suite du flux. */
+        private final byte[] tete = new byte[4];
+        private int nTete = 0, nCorps = 0;
+        private byte[] corps;
+
+        Lien(Socket s) throws IOException {
+            this.s = s;
+            in = new DataInputStream(new java.io.BufferedInputStream(s.getInputStream()));
+            out = s.getOutputStream();
+        }
+
+        void envoyer(String adr, Object... args) throws IOException {
+            ByteArrayOutputStream b = new ByteArrayOutputStream();
+            chaine(b, adr);
+            StringBuilder t = new StringBuilder(",");
+            for (Object a : args) t.append(a instanceof Integer ? 'i' : a instanceof Float ? 'f' : 's');
+            chaine(b, t.toString());
+            for (Object a : args) {
+                if (a instanceof Integer) b.write(ByteBuffer.allocate(4).putInt((Integer) a).array());
+                else if (a instanceof Float) b.write(ByteBuffer.allocate(4).putFloat((Float) a).array());
+                else chaine(b, String.valueOf(a));
+            }
+            byte[] p = ByteBuffer.allocate(4 + b.size()).putInt(b.size()).put(b.toByteArray()).array();
+            out.write(p);
+            out.flush();
+        }
+
+        private static void chaine(ByteArrayOutputStream b, String s) throws IOException {
+            byte[] o = s.getBytes(StandardCharsets.UTF_8);
+            b.write(o);
+            for (int i = 4 - o.length % 4; i > 0; i--) b.write(0);
+        }
+
+        /** Le message suivant, ou null si rien de complet n'arrive en ms. */
+        Msg recevoir(int ms) throws IOException {
+            s.setSoTimeout(Math.max(1, ms));
+            try {
+                while (nTete < 4) {
+                    int n = in.read(tete, nTete, 4 - nTete);
+                    if (n < 0) throw new IOException("la console a fermé la connexion");
+                    nTete += n;
+                }
+                if (corps == null) {
+                    int n = ByteBuffer.wrap(tete).getInt();
+                    if (n < 0 || n > 1 << 20) throw new IOException("format OSC inattendu : régler l'OSC TCP de la console sur 1.0");
+                    corps = new byte[n];
+                    nCorps = 0;
+                }
+                while (nCorps < corps.length) {
+                    int n = in.read(corps, nCorps, corps.length - nCorps);
+                    if (n < 0) throw new IOException("la console a fermé la connexion");
+                    nCorps += n;
+                }
+            } catch (SocketTimeoutException e) { return null; }
+            byte[] c = corps;
+            corps = null; nTete = 0;
+            try { return decoder(c); } catch (RuntimeException e) { return new Msg(); }
+        }
+
+        private static Msg decoder(byte[] c) {
+            Msg m = new Msg();
+            ByteBuffer b = ByteBuffer.wrap(c);
+            m.adr = lireChaine(b);
+            if (!b.hasRemaining()) return m;
+            String t = lireChaine(b);
+            for (int i = 1; i < t.length(); i++) {
+                char k = t.charAt(i);
+                if (k == 'i') m.args.add(b.getInt());
+                else if (k == 'f') m.args.add(b.getFloat());
+                else if (k == 's' || k == 'S') m.args.add(lireChaine(b));
+                else if (k == 'T') m.args.add(Boolean.TRUE);
+                else if (k == 'F') m.args.add(Boolean.FALSE);
+                else if (k == 'h') m.args.add(b.getLong());
+                else if (k == 'd') m.args.add(b.getDouble());
+                else if (k == 'N' || k == 'I') m.args.add("");
+                else break;
+            }
+            return m;
+        }
+
+        private static String lireChaine(ByteBuffer b) {
+            int d = b.position(), f = d;
+            while (b.get(f) != 0) f++;
+            String s = new String(b.array(), d, f - d, StandardCharsets.UTF_8);
+            b.position(Math.min(b.limit(), d + ((f - d) / 4 + 1) * 4));
+            return s;
+        }
+    }
+}

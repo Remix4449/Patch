@@ -28,6 +28,7 @@ public class Regie {
     private final NdiFlux flux = new NdiFlux();
     private final Maj maj;
     private final PageWeb pageWeb = new PageWeb();
+    private final Eos eos = new Eos();
 
     private volatile String proto = "Art-Net";
     private volatile int univers = 1;
@@ -543,6 +544,23 @@ public class Regie {
     @JavascriptInterface
     public String webEtat() { return pageWeb.etat(); }
 
+    /* ------------------------------ console Eos ------------------------- */
+
+    @JavascriptInterface
+    public void eosLire(String adresse) { eos.lire(adresse); }
+
+    @JavascriptInterface
+    public void eosEnvoyer(String adresse, String lignes) { eos.envoyer(adresse, lignes); }
+
+    @JavascriptInterface
+    public void eosAnnuler() { eos.annuler(); }
+
+    @JavascriptInterface
+    public void eosReveiller(String mac) { eos.reveiller(mac, reseau.ip, reseau.diffusion); }
+
+    @JavascriptInterface
+    public String eosEtat() { return eos.etat(); }
+
     /* ------------------------- impression et GDTF ----------------------- */
 
     /** Ouvre la boîte d'impression du système : « Enregistrer au format PDF ». */
@@ -623,6 +641,7 @@ public class Regie {
         scan.arreter();
         ndi.arreter();
         flux.fermer();
+        eos.fermer();
         art.arreter();
         sacn.arreter();
         reseau.liberer();

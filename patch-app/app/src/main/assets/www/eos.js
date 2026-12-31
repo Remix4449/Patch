@@ -1,0 +1,317 @@
+/* ---------------------------------------------------------------------------
+   Envoyer le patch vers une console ETC Eos : par fichier (ASCII USITT, que
+   l'Eos importe) ou en direct par OSC (Eos.java tape les lignes de patch), et
+   réveil de la console par le réseau.
+
+   Le lien se fait par le circuit : un circuit du patch est un circuit de
+   l'Eos. Un circuit qui porte plusieurs gradateurs ou appareils devient un
+   circuit à plusieurs parties. Un appareil sans circuit n'a pas de place sur
+   la console : il est compté à part, jamais envoyé.
+--------------------------------------------------------------------------- */
+const CLE_EOS = "eos.v1";
+/* { ip, mac, types:{ "appareil mode":"Constructeur Modele" } } */
+let EOSR = null;                  // réglages, lus à la première ouverture
+let EOSL = null;                  // { patch, version, t } : le patch lu dans la console
+let EOSM = "", EOSE = null;       // message affiché ; état en cours (lecture, envoi)
+let EOSB = null;                  // bilan du dernier envoi
+const EOS_FRAIS = 3 * 60 * 1000;  // au-delà, on relit la console avant d'écrire
+
+function eosReg(){ return EOSR || (EOSR = { ip:"", mac:"", types:{}, ...lireLocal(CLE_EOS, {}) }); }
+const eosCle = e => e.app + "\u0001" + e.mode;
+/* Ce que l'Eos accepte sans surprise : pas d'accent, pas de dièse (il valide
+   la ligne), pas de retour. */
+const eosTexte = s => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+  .replace(/[#\r\n\t]/g, " ").replace(/[^\x20-\x7e]/g, "").replace(/ +/g, " ").trim();
+const eosMot = s => eosTexte(s).replace(/[^A-Za-z0-9.+-]+/g, "_").replace(/^_+|_+$/g, "");
+/* « Martin Mac Aura Standard » → ["Martin", "Mac_Aura_Standard"], la forme de
+   la ligne de commande de l'Eos. */
+function eosType(s){
+  const m = eosTexte(s).split(" ").filter(Boolean);
+  return m.length < 2 ? null : [m[0], m.slice(1).join("_")];
+}
+const eosNorme = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/* Le patch vu par l'Eos : une entrée par partie de circuit. */
+function eosPlan(){
+  const r = { l:[], horsNumero:[], sansCircuit:appareils().filter(x => !circuitApp(x.n)).length, doubles:[] };
+  const types = eosReg().types;
+  parCircuit().forEach(c => {
+    if(!/^\d{1,5}$/.test(c.circuit) || !+c.circuit){ r.horsNumero.push(c.circuit); return; }
+    const nom = eosTexte([(P.reperes || {})[c.circuit], ...c.gradas.map(noteGrada), ...c.apps.map(x => repApp(x.n))]
+      .filter(Boolean).filter((x, i, l) => l.indexOf(x) === i).join(", "));
+    const parts = [
+      ...c.apps.map(x => ({ u:x.u, can:x.adr, ch:x.ch, app:x.app, mode:x.mode || "", prof:profilApp(x) })),
+      ...c.gradas.map(n => { const a = adrGrada(n); return a && { u:a.u, can:a.canal, ch:1, app:"", mode:"" }; }).filter(Boolean)
+    ];
+    parts.forEach((e, i) => r.l.push({ ...e, c:+c.circuit, p:i + 1, np:parts.length, nom,
+      adr:(e.u - 1) * 512 + e.can, type:e.app ? eosType(types[eosCle(e)]) : null }));
+  });
+  /* Deux entrées sur les mêmes canaux : l'Eos n'en garde qu'une. On n'envoie
+     que la première, et on le dit. */
+  const pris = new Map();
+  r.l = r.l.filter(e => {
+    for(let a = e.adr; a < e.adr + e.ch; a++) if(pris.has(a)){ e.avec = pris.get(a); r.doubles.push(e); return false; }
+    for(let a = e.adr; a < e.adr + e.ch; a++) pris.set(a, e.c);
+    return true;
+  });
+  return r;
+}
+const eosAdr = a => a > 0 ? `${Math.floor((a - 1) / 512) + 1}/${(a - 1) % 512 + 1}` : "—";
+const eosNomC = e => "circuit " + e.c + (e.np > 1 ? " partie " + e.p : "");
+
+/* ------------------------------- le fichier ------------------------------- */
+/* USITT ASCII 3.0 avec les blocs de l'Eos ($Personality, $Patch), sans
+   « Clear » : à l'import, c'est la console qui demande s'il faut fusionner. */
+function eosAscii(plan){
+  const L = ["Ident 3:0", "Manufacturer ETC", "Console Eos", "$$Format 3.20",
+    "$$Title " + (eosTexte(P.nom) || "Patch"), "",
+    "Set Channels " + Math.max(1, ...plan.l.map(e => e.c)), "",
+    "$ParamType 1 1 Intens", ""];
+  const pers = new Map();
+  plan.l.forEach(e => {
+    const k = eosCle(e) + "\u0001" + e.ch;
+    if(pers.has(k)){ e.pers = pers.get(k); return; }
+    const n = 9001 + pers.size;
+    pers.set(k, n); e.pers = n;
+    let t = e.app ? e.type : ["Generic", "Dimmer"];
+    if(!t){
+      const m = eosTexte(e.app).split(" ");
+      t = [eosMot(m[0]) || "Divers", eosMot([...m.slice(1), e.mode || e.ch + "ch"].join(" ")) || "Appareil"];
+    }
+    /* L'intensité au Dimmer de la GDTF, au canal 1 à défaut : la même règle
+       que la mise en évidence. */
+    const dim = e.prof && e.prof.dim && e.prof.dim[0] <= e.ch ? e.prof.dim[0] : 1;
+    L.push("$Personality " + n, "   $$Manuf " + t[0], "   $$Model " + t[1],
+      "   $$Footprint " + e.ch, `   $$PersChan 1 1 ${dim} 0 0`, "");
+  });
+  plan.l.forEach(e => {
+    L.push(`$Patch ${e.c} ${e.pers} ${e.adr} 1 ${e.p}`);
+    if(e.nom) L.push("   Text " + e.nom);
+    L.push("");
+  });
+  L.push("EndData", "");
+  return L.join("\r\n");
+}
+
+/* ------------------------------- en direct -------------------------------- */
+/* Compare le patch à ce que la console vient de dire. */
+function eosDiff(plan, lu){
+  const m = new Map(lu.map(x => [x.c + "/" + x.p, x]));
+  const nous = new Set(plan.l.map(e => e.c + "/" + e.p));
+  const autres = lu.filter(x => x.adr > 0 && !nous.has(x.c + "/" + x.p));
+  const d = { bons:[], neufs:[], change:[], bloques:[], noms:[] };
+  plan.l.forEach(e => {
+    const x = m.get(e.c + "/" + e.p);
+    const bonType = !e.type || (x && eosNorme(x.marque + x.type) === eosNorme(e.type.join("")));
+    const o = { e, x, bonType, bonne:!!x && x.adr === e.adr };
+    /* L'adresse appartient sur la console à un circuit que ce patch ne connaît
+       pas : on ne le dépatche pas à la place de Rémi. */
+    const g = autres.find(y => y.adr < e.adr + e.ch && y.fin >= e.adr);
+    if(o.bonne && bonType) d.bons.push(o);
+    else if(g){ o.par = g; d.bloques.push(o); return; }
+    else if(!x || !x.adr) d.neufs.push(o);
+    else d.change.push(o);
+    if(e.p === 1 && e.nom && eosTexte(x && x.nom) !== e.nom) d.noms.push(o);
+  });
+  return d;
+}
+
+/* Les lignes à taper. L'Eos refuse sans rien dire une adresse encore occupée :
+   ce qui gêne part d'abord dans un univers libre, puis viennent les types, puis
+   les adresses définitives. */
+function eosLignes(d, lu){
+  const faire = [...d.neufs, ...d.change], out = [], touches = new Set();
+  const nbP = new Map();
+  lu.forEach(x => nbP.set(x.c, Math.max(nbP.get(x.c) || 1, x.p)));
+  const qui = e => {
+    const seul = e.p === 1 && (e.np === 1 || !touches.has(e.c)) && (nbP.get(e.c) || 1) === 1;
+    touches.add(e.c);
+    return "Chan " + e.c + (seul ? "" : " Part " + e.p);
+  };
+  const haut = Math.max(0, ...lu.map(x => x.fin), ...faire.map(o => o.e.adr + o.e.ch));
+  let libre = Math.ceil(haut / 512) * 512 + 1;
+  faire.forEach(o => {
+    if(!o.x || !o.x.adr) return;
+    const gene = !o.bonType || faire.some(q => q !== o && q.e.adr <= o.x.fin && q.e.adr + q.e.ch > o.x.adr);
+    if(!gene) return;
+    out.push({ cmd:`${qui(o.e)} At ${libre}` });
+    o.parti = true;
+    libre += 512;
+  });
+  faire.forEach(o => { if(!o.bonType) out.push({ cmd:`${qui(o.e)} Type ${o.e.type.join(" ")}` }); });
+  faire.forEach(o => { if(!o.bonne || o.parti) out.push({ cmd:`${qui(o.e)} At ${o.e.adr}` }); });
+  d.noms.forEach(o => out.push({ osc:`/eos/set/patch/${o.e.c}/label`, texte:o.e.nom }));
+  return out;
+}
+
+function eosAppel(nom, ...args){
+  if(!PONT || !PONT[nom]) return false;
+  try { PONT[nom](...args); return true; } catch(e){ return false; }
+}
+function eosSuivre(quand){
+  const stop = sonder(() => JSON.parse(PONT.eosEtat()), e => {
+    if(e.etat === "lecture" || e.etat === "envoi"){
+      EOSE = e.etat;
+      const z = volet && VOLET === "eos" && volet.querySelector(".eos-av");
+      if(z) z.textContent = eosAvance(e);
+      return;
+    }
+    stop();
+    EOSE = null;
+    quand(e);
+    if(VOLET === "eos") majVoletEos();
+  }, 250);
+}
+const eosAvance = e => e.etat === "envoi"
+  ? (e.fait < e.total ? `Écriture ${e.fait} / ${e.total}…` : "Vérification dans la console…")
+  : `Lecture du patch de la console${e.total ? ` ${e.fait} / ${e.total}` : ""}…`;
+
+function eosLire(){
+  const ip = eosReg().ip.trim();
+  if(!ip){ EOSM = "Saisir d'abord l'adresse IP de la console."; majVoletEos(); return; }
+  EOSM = ""; EOSB = null; EOSL = null;
+  if(!eosAppel("eosLire", ip)){ EOSM = "Disponible seulement dans l'application à jour."; majVoletEos(); return; }
+  EOSE = "lecture";
+  eosSuivre(e => {
+    if(e.etat === "lu") EOSL = { patch:e.patch, version:e.version, t:Date.now(), ip };
+    else EOSM = "Échec : " + (e.message || "pas de réponse");
+  });
+  majVoletEos();
+}
+
+function eosEcrire(){
+  const ip = eosReg().ip.trim();
+  if(!EOSL || EOSL.ip !== ip || Date.now() - EOSL.t > EOS_FRAIS){
+    EOSL = null; EOSM = "La lecture de la console date : relire avant d'écrire."; majVoletEos(); return;
+  }
+  /* Tout est recalculé ici : le patch a pu bouger depuis l'affichage. */
+  const d = eosDiff(eosPlan(), EOSL.patch), lignes = eosLignes(d, EOSL.patch);
+  if(!lignes.length){ majVoletEos(); return; }
+  if(!confirm(`Écrire dans l'Eos ${ip} ?\n\n${pl(d.neufs.length, "ajout")}, ${pl(d.change.length, "circuit modifié", "circuits modifiés")}, ${
+    pl(d.noms.length, "label")}.\n\nLa conduite ouverte sur la console est modifiée, et Patch ne peut pas revenir en arrière : l'enregistrer sur l'Eos avant.`)) return;
+  EOSM = ""; EOSB = null;
+  if(!eosAppel("eosEnvoyer", ip, JSON.stringify(lignes))){ EOSM = "Envoi impossible depuis cette version."; majVoletEos(); return; }
+  EOSE = "envoi";
+  EOSL = null;
+  eosSuivre(e => {
+    if(e.etat !== "fini"){ EOSM = "Arrêté : " + (e.message || "pas de réponse") + " Relire la console pour voir où elle en est."; return; }
+    EOSL = { patch:e.patch, version:e.version, t:Date.now(), ip };
+    const r = eosDiff(eosPlan(), e.patch);
+    EOSB = { bons:r.bons.length, reste:[...r.neufs, ...r.change], erreurs:e.erreurs || [] };
+  });
+  majVoletEos();
+}
+
+function eosReveiller(b){
+  const mac = eosReg().mac.trim();
+  if(!/^([0-9a-f]{2}[\s:.-]?){5}[0-9a-f]{2}$/i.test(mac)){ b.textContent = "Adresse MAC à 12 caractères"; return; }
+  if(!eosAppel("eosReveiller", mac)){ b.textContent = "Dans l'application seulement"; return; }
+  b.textContent = "Envoi…";
+  const stop = sonder(() => JSON.parse(PONT.eosEtat()).reveil, r => {
+    if(r === "envoi") return;
+    stop();
+    b.textContent = r === "ok" ? "Réveil envoyé" : "Échec : " + r;
+  }, 200);
+}
+
+/* -------------------------------- le volet -------------------------------- */
+function eosExporter(b){
+  const plan = eosPlan();
+  /* « octet-stream » : avec text/plain, Android ajoute .txt au nom. */
+  NET.fichier.enregistrer(eosMot(P.nom || "Patch").slice(0, 40) + "_Eos.asc", "application/octet-stream", eosAscii(plan),
+    r => { b.textContent = r.erreur ? "Échec : " + r.erreur : "Fichier enregistré"; });
+}
+
+function eosListe(titre, l, dire, rouge){
+  if(!l.length) return "";
+  const vus = l.slice(0, 12);
+  return `<p class="aide"${rouge ? ' style="color:var(--ko)"' : ""}><b>${esc(titre)}</b><br>${vus.map(o => esc(dire(o))).join("<br>")}${
+    l.length > vus.length ? `<br>… et ${l.length - vus.length} de plus` : ""}</p>`;
+}
+
+function majVoletEos(){
+  const c = volet.querySelector(".corps"), R = eosReg(), plan = eosPlan();
+  volet.querySelector(".tete h3").textContent = "Vers l'Eos";
+  volet.querySelector(".tete .cpt").textContent = pl(new Set(plan.l.map(e => e.c)).size, "circuit");
+  const d = el("div");
+  const garder = () => ecrireLocal(CLE_EOS, R);
+  const champ = (id, lab, cle, ph) => {
+    const f = el("div", "f", `<label for="${id}">${lab}</label>
+      <input id="${id}" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(R[cle])}" placeholder="${ph}">`);
+    f.querySelector("input").oninput = e => { R[cle] = e.target.value; garder(); };
+    return f;
+  };
+  const bouton = (t, sec, f) => { const b = el("button", "act" + (sec ? " sec" : ""), t); b.onclick = () => f(b); return b; };
+
+  if(plan.sansCircuit || plan.horsNumero.length || plan.doubles.length)
+    d.insertAdjacentHTML("beforeend", `<p class="aide" style="color:var(--ko)">Non envoyés : ${[
+      plan.sansCircuit && pl(plan.sansCircuit, "appareil") + " sans circuit",
+      plan.horsNumero.length && "circuits sans numéro valable (" + esc(plan.horsNumero.slice(0, 5).join(", ")) + ")",
+      plan.doubles.length && plan.doubles.slice(0, 5).map(e => `${eosNomC(e)} en ${eosAdr(e.adr)}, déjà pris par le ${e.avec}`).join(", ")
+    ].filter(Boolean).join(" · ")}.</p>`);
+
+  /* Les types : sans nom de bibliothèque, l'Eos ne peut pas deviner. */
+  const types = new Map();
+  plan.l.forEach(e => { if(e.app) types.set(eosCle(e), e); });
+  if(types.size){
+    const manque = [...types.values()].filter(e => !e.type).length;
+    const dt = el("details", "eos-types", `<summary>Types dans la bibliothèque Eos${manque ? ` · ${manque} à nommer` : ""}</summary>
+      <p class="aide">Constructeur puis modèle, comme l'Eos les écrit : « Martin Mac_Aura_Standard ». Sans nom, l'appareil arrive en gradateur et son type se choisit sur la console.</p>
+      <datalist id="eos-dl">${[...new Set(((EOSL && EOSL.patch) || []).filter(x => x.marque && x.type)
+        .map(x => eosMot(x.marque) + " " + eosMot(x.type)))].map(t => `<option value="${esc(t)}">`).join("")}</datalist>`);
+    dt.open = !!volet.dataset.types;
+    dt.ontoggle = () => { if(dt.open) volet.dataset.types = "1"; else delete volet.dataset.types; };
+    types.forEach((e, k) => {
+      const f = el("div", "f", `<label>${esc(courtNom(e.app))} · ${esc(e.mode || "mode ?")} · ${e.ch} ch</label>
+        <input list="eos-dl" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(R.types[k] || "")}" placeholder="Constructeur Modèle_mode">`);
+      const i = f.querySelector("input");
+      i.setAttribute("aria-label", "Nom dans l'Eos de " + e.app + " " + e.mode);
+      i.oninput = () => { const v = i.value.trim(); if(v) R.types[k] = v; else delete R.types[k]; garder(); };
+      i.onchange = () => { if(!EOSE) majVoletEos(); };
+      dt.append(f);
+    });
+    d.append(dt);
+  }
+
+  d.insertAdjacentHTML("beforeend", "<h5>Par fichier</h5>");
+  const fic = bouton("Exporter pour l'Eos (.asc)", false, eosExporter);
+  fic.disabled = !plan.l.length;
+  d.append(fic, aideRepliee("Copier le fichier sur une clé USB, puis sur l'Eos : File > Import > USITT ASCII. "
+    + "Cocher « Merge Data » pour garder la conduite ouverte : sans cela, l'import la remplace. "
+    + "« Import as Library Fixtures » cherche les types dans la bibliothèque de l'Eos, « Custom » reprend ceux du fichier, qui n'ont que l'intensité."));
+
+  d.insertAdjacentHTML("beforeend", "<h5>En direct par le réseau</h5>");
+  const ip = champ("eos-ip", "Adresse IP de la console", "ip", "10.101.90.101");
+  ip.querySelector("input").inputMode = "url";
+  d.append(ip);
+  if(EOSE){
+    d.append(el("p", "aide eos-av", "En cours…"), bouton("Arrêter", true, b => { eosAppel("eosAnnuler"); b.textContent = "Arrêt…"; }));
+  } else {
+    d.append(bouton(EOSL ? "Relire la console" : "Lire le patch de la console", !!EOSL, eosLire));
+    if(EOSM) d.insertAdjacentHTML("beforeend", `<p class="aide" style="color:var(--ko)">${esc(EOSM)}</p>`);
+    if(EOSB) d.insertAdjacentHTML("beforeend", `<p class="aide"><b>${EOSB.reste.length ? "Envoyé en partie" : "Envoyé et vérifié"}</b> : ${
+      pl(EOSB.bons, "adresse")} en place dans la console.</p>`
+      + eosListe("Pas passés", EOSB.reste, o => `${eosNomC(o.e)} : ${o.bonne ? "type " + o.e.type.join(" ") + " non pris" : "attendu en " + eosAdr(o.e.adr) + ", lu " + eosAdr(o.x ? o.x.adr : 0)}`, true)
+      + eosListe("Réponses de la console", EOSB.erreurs, o => o.reponse, true));
+    if(EOSL){
+      const df = eosDiff(plan, EOSL.patch), n = eosLignes(df, EOSL.patch).length;
+      d.insertAdjacentHTML("beforeend", `<p class="aide">Eos ${esc(EOSL.version)} · ${pl(EOSL.patch.length, "entrée")} au patch · ${
+        df.bons.length} déjà en place, ${df.neufs.length} à ajouter, ${df.change.length} à modifier, ${pl(df.noms.length, "label")} à poser.</p>`
+        + eosListe("À modifier", df.change, o => `${eosNomC(o.e)} : ${eosAdr(o.x.adr)} → ${eosAdr(o.e.adr)}${o.bonType ? "" : " · " + o.e.type.join(" ")}`)
+        + eosListe("Laissés de côté, adresse prise sur l'Eos", df.bloques, o => `${eosNomC(o.e)} en ${eosAdr(o.e.adr)} : occupée par le circuit ${o.par.c}`, true));
+      if(n) d.append(bouton("Écrire dans l'Eos", false, eosEcrire));
+      else if(!EOSB && !df.bloques.length && plan.l.length) d.insertAdjacentHTML("beforeend", `<p class="aide"><b>La console est déjà à jour.</b></p>`);
+    }
+  }
+  d.append(aideRepliee("Sur l'Eos : Setup > System > Show Control > OSC, activer OSC RX et OSC TX, TCP en OSC 1.0 ; et dans "
+    + "les réglages réseau, « UDP Strings & OSC » sur la carte utilisée. Lire ne change rien. Écrire passe par un utilisateur "
+    + "à part : l'écran de la console ne bouge pas. Un circuit de l'Eos absent de ce patch n'est jamais touché."));
+
+  d.insertAdjacentHTML("beforeend", "<h5>Réveiller la console</h5>");
+  d.append(champ("eos-mac", "Adresse MAC", "mac", "00:C0:16:12:34:56"), bouton("Réveiller", true, eosReveiller),
+    aideRepliee("L'adresse MAC se lit sur l'Eos : Shell > Settings > Network. Le téléphone doit être sur le même réseau. "
+      + "La console doit avoir été éteinte normalement et être restée sous tension : si le courant a été coupé à l'arrière, elle ne répond pas."));
+  const haut = c.scrollTop;
+  c.replaceChildren(d);
+  c.scrollTop = haut;
+}

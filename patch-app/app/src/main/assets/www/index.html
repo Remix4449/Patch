@@ -940,6 +940,7 @@
   .pat .plage{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:4px}
   .pat .plage .f{margin-bottom:0}
   .pat .plage .dest{grid-column:1/-1}
+  .pat .eos-types summary{cursor:pointer;padding:12px 0;font-weight:700}
   .pat .liste2{display:flex;flex-direction:column;gap:7px;margin-bottom:4px}
   .pat .p{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:9px;align-items:center;
       border:1.5px solid var(--line);border-radius:13px;padding:11px 12px;background:var(--bg)}
@@ -1262,6 +1263,7 @@
 <script src="rdm.js"></script>
 <script src="logistique.js"></script>
 <script src="synchro.js"></script>
+<script src="eos.js"></script>
 <script>
 const $ = (s, r=document) => r.querySelector(s);
 const el = (t, c, h) => { const n = document.createElement(t); if(c) n.className = c; if(h!=null) n.innerHTML = h; return n; };
@@ -3544,6 +3546,7 @@ function peindre(){
   if(VOLET === "rep") majVoletRep();
   if(VOLET === "fiche") majVoletFiche();
   if(VOLET === "patchs") majVoletPatchs();
+  if(VOLET === "eos") majVoletEos();
   sauverPatchs();
 }
 
@@ -4120,7 +4123,7 @@ function ouvrirVolet(quoi, arg){
   if(quoi === "patchs") NOUVEAU = null;
   fond = el("div", "p-fond");
   fond.onclick = () => fermerVolet();
-  const classe = { relever:"rel", attr:"rel att", dmx:"tcd", ajouter:"add", fiche:"fic", patchs:"pat", rep:"fic" }[quoi];
+  const classe = { relever:"rel", attr:"rel att", dmx:"tcd", ajouter:"add", fiche:"fic", patchs:"pat", eos:"pat", rep:"fic" }[quoi];
   volet = el("div", "p-volet " + classe);
   volet.setAttribute("role", "dialog");
   volet.innerHTML = `<div class="poignee"><span class="barre"></span></div>
@@ -5919,6 +5922,10 @@ function majVoletPatchs(){
     };
     rang.append(neuf, dupl);
     if(NET.natif) rang.append(boutonMvr());
+    const eos = el("button", "act sec", "Envoyer vers l'Eos");
+    eos.style.gridColumn = "1 / -1";
+    eos.onclick = () => ouvrirVolet("eos");
+    rang.append(eos);
     d.append(rang);
   }
 
