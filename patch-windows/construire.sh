@@ -19,4 +19,6 @@ jar cfm "$OUT/app/patch.jar" "$OUT/manifest.txt" -C "$OUT/classes" .
 cp "$OUT"/lib/*.jar "$OUT/app/"
 cp -r "$A/assets/www" "$OUT/app/www"
 cp www/* "$OUT/app/www/"
+# Numéro lu par Q visualiser pour proposer la mise à jour (0 = fabriqué à la main)
+printf '{"version":%s,"date":"%s"}\n' "${PATCH_VERSION:-0}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$OUT/app/version.json"
 echo "build/app prêt"

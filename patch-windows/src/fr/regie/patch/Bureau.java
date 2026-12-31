@@ -41,8 +41,10 @@ public class Bureau {
 
     public static void main(String[] args) throws Exception {
         int port = 8080;
+        boolean navigateur = true;
         for (int i = 0; i < args.length; i++) {
             if (args[i].equals("--ip") && i + 1 < args.length) Reseau.imposee = args[++i];
+            else if (args[i].equals("--sans-navigateur")) navigateur = false;   // relancé après une mise à jour
             else if (args[i].equals("--port") && i + 1 < args.length) port = Integer.parseInt(args[++i]);
         }
         www = new File(System.getProperty("patch.www", "www"));
@@ -68,6 +70,7 @@ public class Bureau {
         srv.createContext("/televerser", Bureau::televerser);
         srv.createContext("/stockage", Bureau::stockage);
         srv.createContext("/synchro", Bureau::synchro);
+        srv.createContext("/arret", Bureau::arret);
         srv.createContext("/", Bureau::fichier);
         srv.start();
 
@@ -90,7 +93,7 @@ public class Bureau {
             System.out.println("Sur l'iPad :  http://" + ia.getAddress().getHostAddress() + ":" + port);
         System.out.println("Fermez cette fenêtre pour arrêter Patch.");
         try {
-            if (Desktop.isDesktopSupported()) Desktop.getDesktop().browse(new URI("http://localhost:" + port));
+            if (navigateur && Desktop.isDesktopSupported()) Desktop.getDesktop().browse(new URI("http://localhost:" + port));
         } catch (Exception ignore) { }
     }
 
@@ -239,6 +242,20 @@ public class Bureau {
             Files.move(tmp.toPath(), new File(donnees, "stockage.json").toPath(),
                     java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         } catch (Exception e) { System.out.println("écriture du stockage impossible : " + e); }
+    }
+
+    /**
+     * Arrêt propre demandé par Q visualiser avant une mise à jour : le stockage est écrit en sortant.
+     * Seulement depuis ce PC, et avec un en-tête qu'une page web d'une autre origine ne peut pas envoyer.
+     */
+    static void arret(HttpExchange x) throws IOException {
+        if (!"POST".equals(x.getRequestMethod()) || !x.getRemoteAddress().getAddress().isLoopbackAddress()
+                || !"arret".equals(x.getRequestHeaders().getFirst("X-Patch"))) {
+            repondre(x, 403, "text/plain", "refusé".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        repondre(x, 200, "application/json", "{}".getBytes());
+        new Thread(() -> System.exit(0), "arret").start();
     }
 
     /* ------------------------------ fichiers ---------------------------- */
