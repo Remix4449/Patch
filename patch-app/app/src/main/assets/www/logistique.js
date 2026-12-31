@@ -711,7 +711,7 @@ function vLogMois(){
   const ajuster = () => {
     if(!corps.isConnected) return;
     const tb = document.querySelector("nav.tabbar");
-    const bas = tb ? tb.getBoundingClientRect().height : 0;     // 0 si la barre est cachée
+    const bas = tb && !GRAND.matches ? tb.getBoundingClientRect().height : 0;     // 0 si la barre est cachée, ou en colonne à gauche
     volet.style.bottom = bas + "px";
     const poi = volet.querySelector(".cal-poignee");
     const place = window.innerHeight - bas - (poi ? poi.getBoundingClientRect().height + 10 : 60)
