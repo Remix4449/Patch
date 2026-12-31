@@ -14,6 +14,7 @@ let EOSR = null;                  // réglages, lus à la première ouverture
 let EOSL = null;                  // { patch, version, t } : le patch lu dans la console
 let EOSM = "", EOSE = null;       // message affiché ; état en cours (lecture, envoi)
 let EOSB = null;                  // bilan du dernier envoi
+let EOSQ = {};                    // « circuit/partie/adresse » → circuits que la console dit occuper la place
 const EOS_FRAIS = 3 * 60 * 1000;  // au-delà, on relit la console avant d'écrire
 
 function eosReg(){ return EOSR || (EOSR = { ip:"", mac:"", types:{}, ...lireLocal(CLE_EOS, {}) }); }
@@ -57,6 +58,9 @@ function eosPlan(){
   return r;
 }
 const eosAdr = a => a > 0 ? `${Math.floor((a - 1) / 512) + 1}/${(a - 1) % 512 + 1}` : "—";
+/* Ce qui occupe la place, et pourquoi quand la console compte plus de canaux. */
+const eosQui = y => `circuit ${y.c}${y.p > 1 ? " partie " + y.p : ""}${y.adr ? ` (${eosAdr(y.adr)} à ${eosAdr(y.fin)}${
+  y.canaux && y.fin - y.adr + 1 > y.canaux ? `, ${y.fin - y.adr + 1} canaux sur l'Eos et ${y.canaux} dans Patch : type à vérifier` : ""})` : ""}`;
 const eosNomC = e => "circuit " + e.c + (e.np > 1 ? " partie " + e.p : "");
 
 /* ------------------------------- le fichier ------------------------------- */
@@ -99,19 +103,25 @@ function eosDiff(plan, lu){
   const m = new Map(lu.map(x => [x.c + "/" + x.p, x]));
   const nous = new Set(plan.l.map(e => e.c + "/" + e.p));
   const autres = lu.filter(x => x.adr > 0 && !nous.has(x.c + "/" + x.p));
-  const d = { bons:[], neufs:[], change:[], bloques:[], noms:[] };
+  /* Un circuit du patch, déjà à sa place, peut prendre plus de canaux sur la
+     console (un autre type) et déborder sur le suivant. */
+  const aNous = plan.l.map(e => ({ e, y:m.get(e.c + "/" + e.p) })).filter(q => q.y && q.y.adr === q.e.adr)
+    .map(q => ({ ...q.y, canaux:q.e.ch }));
+  const d = { bons:[], neufs:[], change:[], bloques:[], noms:[], nomsB:[] };
   plan.l.forEach(e => {
     const x = m.get(e.c + "/" + e.p);
     const bonType = !e.type || (x && eosNorme(x.marque + x.type) === eosNorme(e.type.join("")));
     const o = { e, x, bonType, bonne:!!x && x.adr === e.adr };
-    /* L'adresse appartient sur la console à un circuit que ce patch ne connaît
-       pas : on ne le dépatche pas à la place de Rémi. */
-    const g = autres.find(y => y.adr < e.adr + e.ch && y.fin >= e.adr);
+    /* L'adresse est occupée sur la console : on ne dépatche personne sans
+       l'accord de Rémi, donné par le bouton « Écraser ». */
+    o.par = [...autres, ...aNous].filter(y => (y.c !== e.c || y.p !== e.p) && y.adr < e.adr + e.ch && y.fin >= e.adr);
+    if(!o.par.length) o.par = (EOSQ[e.c + "/" + e.p + "/" + e.adr] || []).map(c => ({ c, p:1, adr:0 }));
+    const nomme = e.p === 1 && e.nom && eosTexte(x && x.nom) !== e.nom;
     if(o.bonne && bonType) d.bons.push(o);
-    else if(g){ o.par = g; d.bloques.push(o); return; }
+    else if(o.par.length){ d.bloques.push(o); if(nomme) d.nomsB.push(o); return; }
     else if(!x || !x.adr) d.neufs.push(o);
     else d.change.push(o);
-    if(e.p === 1 && e.nom && eosTexte(x && x.nom) !== e.nom) d.noms.push(o);
+    if(nomme) d.noms.push(o);
   });
   return d;
 }
@@ -119,8 +129,8 @@ function eosDiff(plan, lu){
 /* Les lignes à taper. L'Eos refuse sans rien dire une adresse encore occupée :
    ce qui gêne part d'abord dans un univers libre, puis viennent les types, puis
    les adresses définitives. */
-function eosLignes(d, lu){
-  const faire = [...d.neufs, ...d.change], out = [], touches = new Set();
+function eosLignes(d, lu, ecraser){
+  const faire = ecraser ? d.bloques : [...d.neufs, ...d.change], out = [], touches = new Set();
   const nbP = new Map();
   lu.forEach(x => nbP.set(x.c, Math.max(nbP.get(x.c) || 1, x.p)));
   const qui = e => {
@@ -139,8 +149,9 @@ function eosLignes(d, lu){
     libre += 512;
   });
   faire.forEach(o => { if(!o.bonType) out.push({ cmd:`${qui(o.e)} Type ${o.e.type.join(" ")}` }); });
-  faire.forEach(o => { if(!o.bonne || o.parti) out.push({ cmd:qui(o.e), c:o.e.c, p:o.e.p, adr:o.e.adr }); });
-  d.noms.forEach(o => out.push({ osc:`/eos/set/patch/${o.e.c}/label`, texte:o.e.nom }));
+  faire.forEach(o => { if(!o.bonne || o.parti) out.push({ cmd:qui(o.e), c:o.e.c, p:o.e.p, adr:o.e.adr,
+    ...(ecraser ? { ecrase:o.par.map(y => y.c) } : {}) }); });
+  (ecraser ? d.nomsB : d.noms).forEach(o => out.push({ osc:`/eos/set/patch/${o.e.c}/label`, texte:o.e.nom }));
   return out;
 }
 
@@ -169,7 +180,7 @@ const eosAvance = e => e.etat === "envoi"
 function eosLire(){
   const ip = eosReg().ip.trim();
   if(!ip){ EOSM = "Saisir d'abord l'adresse IP de la console."; majVoletEos(); return; }
-  EOSM = ""; EOSB = null; EOSL = null;
+  EOSM = ""; EOSB = null; EOSL = null; EOSQ = {};
   if(!eosAppel("eosLire", ip)){ EOSM = "Disponible seulement dans l'application à jour."; majVoletEos(); return; }
   EOSE = "lecture";
   eosSuivre(e => {
@@ -179,15 +190,19 @@ function eosLire(){
   majVoletEos();
 }
 
-function eosEcrire(){
+function eosEcrire(ecraser){
   const ip = eosReg().ip.trim();
   if(!EOSL || EOSL.ip !== ip || Date.now() - EOSL.t > EOS_FRAIS){
     EOSL = null; EOSM = "La lecture de la console date : relire avant d'écrire."; majVoletEos(); return;
   }
   /* Tout est recalculé ici : le patch a pu bouger depuis l'affichage. */
-  const d = eosDiff(eosPlan(), EOSL.patch), lignes = eosLignes(d, EOSL.patch);
+  const d = eosDiff(eosPlan(), EOSL.patch), lignes = eosLignes(d, EOSL.patch, ecraser);
   if(!lignes.length){ majVoletEos(); return; }
-  if(!confirm(`Écrire dans l'Eos ${ip} ?\n\n${pl(d.neufs.length, "ajout")}, ${pl(d.change.length, "circuit modifié", "circuits modifiés")}, ${
+  if(ecraser){
+    const l = d.bloques.map(o => `${eosNomC(o.e)} prend ${eosAdr(o.e.adr)}, dépatché : ${o.par.map(eosQui).join(", ")}`);
+    if(!confirm(`Écraser dans l'Eos ${ip} ?\n\n${l.slice(0, 12).join("\n")}${l.length > 12 ? `\n… et ${l.length - 12} de plus` : ""
+      }\n\nPatch ne peut pas revenir en arrière : enregistrer la conduite sur l'Eos avant.`)) return;
+  } else if(!confirm(`Écrire dans l'Eos ${ip} ?\n\n${pl(d.neufs.length, "ajout")}, ${pl(d.change.length, "circuit modifié", "circuits modifiés")}, ${
     pl(d.noms.length, "label")}.\n\nLa conduite ouverte sur la console est modifiée, et Patch ne peut pas revenir en arrière : l'enregistrer sur l'Eos avant.`)) return;
   EOSM = ""; EOSB = null;
   if(!eosAppel("eosEnvoyer", ip, JSON.stringify(lignes))){ EOSM = "Envoi impossible depuis cette version."; majVoletEos(); return; }
@@ -196,8 +211,15 @@ function eosEcrire(){
   eosSuivre(e => {
     if(e.etat !== "fini"){ EOSM = "Arrêté : " + (e.message || "pas de réponse") + " Relire la console pour voir où elle en est."; return; }
     EOSL = { patch:e.patch, version:e.version, t:Date.now(), ip };
+    EOSQ = {};
+    (e.erreurs || []).filter(q => q.question && q.adr).forEach(q => {
+      const suite = q.reponse.slice(q.reponse.lastIndexOf(String(q.adr)) + String(q.adr).length);
+      const n = suite.match(/\d+/);
+      if(n) EOSQ[q.c + "/" + q.p + "/" + q.adr] = [+n[0]];
+    });
     const r = eosDiff(eosPlan(), e.patch);
-    EOSB = { bons:r.bons.length, reste:[...r.neufs, ...r.change], erreurs:e.erreurs || [] };
+    EOSB = { bons:r.bons.length, reste:[...r.neufs, ...r.change], pris:r.bloques.length,
+      erreurs:(e.erreurs || []).filter(q => !q.question) };
   });
   majVoletEos();
 }
@@ -289,7 +311,7 @@ function majVoletEos(){
   } else {
     d.append(bouton(EOSL ? "Relire la console" : "Lire le patch de la console", !!EOSL, eosLire));
     if(EOSM) d.insertAdjacentHTML("beforeend", `<p class="aide" style="color:var(--ko)">${esc(EOSM)}</p>`);
-    if(EOSB) d.insertAdjacentHTML("beforeend", `<p class="aide"><b>${EOSB.reste.length ? "Envoyé en partie" : "Envoyé et vérifié"}</b> : ${
+    if(EOSB) d.insertAdjacentHTML("beforeend", `<p class="aide"><b>${EOSB.reste.length || EOSB.pris ? "Envoyé en partie" : "Envoyé et vérifié"}</b> : ${
       pl(EOSB.bons, "adresse")} en place dans la console.</p>`
       + eosListe("Pas passés", EOSB.reste, o => `${eosNomC(o.e)} : ${o.bonne ? "type " + o.e.type.join(" ") + " non pris" : "attendu en " + eosAdr(o.e.adr) + ", lu " + eosAdr(o.x ? o.x.adr : 0)}`, true)
       + eosListe("Réponses de la console", EOSB.erreurs, o => o.reponse, true));
@@ -298,14 +320,15 @@ function majVoletEos(){
       d.insertAdjacentHTML("beforeend", `<p class="aide">Eos ${esc(EOSL.version)} · ${pl(EOSL.patch.length, "entrée")} au patch · ${
         df.bons.length} déjà en place, ${df.neufs.length} à ajouter, ${df.change.length} à modifier, ${pl(df.noms.length, "label")} à poser.</p>`
         + eosListe("À modifier", df.change, o => `${eosNomC(o.e)} : ${eosAdr(o.x.adr)} → ${eosAdr(o.e.adr)}${o.bonType ? "" : " · " + o.e.type.join(" ")}`)
-        + eosListe("Laissés de côté, adresse prise sur l'Eos", df.bloques, o => `${eosNomC(o.e)} en ${eosAdr(o.e.adr)} : occupée par le circuit ${o.par.c}`, true));
-      if(n) d.append(bouton("Écrire dans l'Eos", false, eosEcrire));
+        + eosListe("Laissés de côté, adresse prise sur l'Eos", df.bloques, o => `${eosNomC(o.e)} en ${eosAdr(o.e.adr)} : occupée par ${o.par.map(eosQui).join(", ")}`, true));
+      if(n) d.append(bouton("Écrire dans l'Eos", false, () => eosEcrire()));
+      if(df.bloques.length) d.append(bouton(`Écraser ${pl(df.bloques.length, "adresse prise", "adresses prises")}`, true, () => eosEcrire(true)));
       else if(!EOSB && !df.bloques.length && plan.l.length) d.insertAdjacentHTML("beforeend", `<p class="aide"><b>La console est déjà à jour.</b></p>`);
     }
   }
   d.append(aideRepliee("Sur l'Eos : Setup > System > Show Control > OSC, activer OSC RX et OSC TX, TCP en OSC 1.0 ; et dans "
     + "les réglages réseau, « UDP Strings & OSC » sur la carte utilisée. Lire ne change rien. Écrire passe par un utilisateur "
-    + "à part : l'écran de la console ne bouge pas. Un circuit de l'Eos absent de ce patch n'est jamais touché."));
+    + "à part : l'écran de la console ne bouge pas. Une adresse déjà prise sur l'Eos n'est jamais remplacée sans passer par « Écraser », qui dépatche le circuit qui l'occupait."));
 
   d.insertAdjacentHTML("beforeend", "<h5>Réveiller la console</h5>");
   d.append(champ("eos-mac", "Adresse MAC", "mac", "00:C0:16:12:34:56"), bouton("Réveiller", true, eosReveiller),

@@ -228,7 +228,22 @@ class Eos {
                     if (!prefixe(m).equals(pat))
                         throw new IOException("la console a quitté l'écran Patch, arrêt après " + i + " lignes sur " + total);
                     String t = m.texte(0);
-                    if (refusee(m) || confirme(m))
+                    if (question(m)) {
+                        /* On ne répond oui que si l'application l'a demandé pour
+                           cette ligne, et pour le circuit que la console nomme. */
+                        if (!accord(t, o.optInt("adr"), o.optJSONArray("ecrase"))) {
+                            erreurs.put(new JSONObject().put("cmd", cmd).put("reponse", t).put("question", true)
+                                .put("c", o.optInt("c")).put("p", o.optInt("p")).put("adr", o.optInt("adr")));
+                            fait = i + 1;
+                            continue;
+                        }
+                        appui(l, "enter");
+                        Msg r = echo(l, true);
+                        if (r != null && !prefixe(r).equals(pat))
+                            throw new IOException("la console a quitté l'écran Patch, arrêt après " + i + " lignes sur " + total);
+                        if (r != null && (refusee(r) || question(r)))
+                            erreurs.put(new JSONObject().put("cmd", cmd).put("reponse", r.texte(0)));
+                    } else if (refusee(m))
                         erreurs.put(new JSONObject().put("cmd", cmd).put("reponse", t));
                 }
                 fait = i + 1;
@@ -251,8 +266,8 @@ class Eos {
             if (stop) throw new IOException("arrêté");
             Msg m = essayer(l, qui, adr, f);
             if (m != null && !prefixe(m).equals(pat)) return m;      // l'appelant arrête tout
-            /* Une confirmation demandée prouve que la ligne a été comprise. */
-            if (m != null && !refusee(m) && (confirme(m) || adresseLue(l, c, p) == adr)) { forme = f; return m; }
+            /* Une question de la console prouve que la ligne a été comprise. */
+            if (m != null && (question(m) || !refusee(m) && adresseLue(l, c, p) == adr)) { forme = f; return m; }
             vu.append(vu.length() == 0 ? "" : " | ").append(m == null ? "pas de réponse" : m.texte(0));
         }
         throw new IOException("la console refuse toutes les écritures d'adresse, essayées sur « " + qui + " » : " + vu + ".");
@@ -289,7 +304,21 @@ class Eos {
         return m.entier(1) == 1 || t.contains("error") || t.contains("erreur");
     }
 
-    private static boolean confirme(Msg m) { return m.texte(0).toLowerCase(Locale.ROOT).contains("confirm"); }
+    /** « Adresse déjà utilisée par le circuit 32, écraser ? » : la console attend un Enter. */
+    private static boolean question(Msg m) {
+        String t = m.texte(0).toLowerCase(Locale.ROOT).trim();
+        return t.endsWith("?") || t.contains("confirm") || t.contains("overwrite");
+    }
+
+    /** Le circuit nommé après l'adresse est-il de ceux qu'on a accepté de dépatcher ? */
+    static boolean accord(String t, int adr, JSONArray ecrase) {
+        if (ecrase == null) return false;
+        int i = t.lastIndexOf(String.valueOf(adr));
+        java.util.regex.Matcher k = java.util.regex.Pattern.compile("\\d+").matcher(i < 0 ? t : t.substring(i + String.valueOf(adr).length()));
+        if (!k.find()) return false;
+        for (int j = 0; j < ecrase.length(); j++) if (k.group().equals(ecrase.optString(j))) return true;
+        return false;
+    }
 
     private void nettoyer(Lien l) {
         try {
