@@ -8,7 +8,7 @@
    modification. Rien ne se passe tant qu'aucune adresse n'est saisie.
 --------------------------------------------------------------------------- */
 const SYNC_CLES = ["patchs.v2", "patchs.hist.v1", "bibliotheque.v1", "inventaire.v1",
-                   "salle.v1", "logistique.v1", "reseau.noms.v1"];
+                   "salle.v1", "logistique.v1", "reseau.noms.v1", "eos.v1"];
 const CLE_SYNC = "synchro.pc.v1";
 
 const SYNC = (function(){
