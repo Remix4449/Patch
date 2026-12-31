@@ -42,6 +42,9 @@ class Eos {
     private volatile boolean stop = false;
     private volatile JSONArray patch = new JSONArray(), erreurs = new JSONArray();
     private volatile Socket prise;
+    private final Reseau reseau;
+
+    Eos(Reseau r) { reseau = r; }
 
     /* ------------------------------ commandes --------------------------- */
 
@@ -70,21 +73,49 @@ class Eos {
                 int port = PORT, i = h.lastIndexOf(':');
                 if (i > 0) { port = Integer.parseInt(h.substring(i + 1).trim()); h = h.substring(0, i).trim(); }
                 s.setTcpNoDelay(true);
-                s.connect(new InetSocketAddress(h, port), 4000);
+                try { s.connect(new InetSocketAddress(h, port), 4000); }
+                catch (IOException e) { throw new Joindre(pourquoi(e, h, port)); }
                 Lien l = new Lien(s);
                 if (lignes != null) ecrire(l, lignes);
                 patch = lirePatch(l);
                 etat = lignes == null ? "lu" : "fini";
-            } catch (java.net.ConnectException | SocketTimeoutException | java.net.NoRouteToHostException e) {
-                echec("console injoignable à cette adresse (éteinte, autre réseau, ou OSC fermé)");
             } catch (NumberFormatException e) {
                 echec("adresse mal écrite");
+            } catch (Joindre e) {
+                echec(e.getMessage());
             } catch (Exception e) {
                 echec(e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
             } finally { prise = null; }
         }, "eos");
         t.setDaemon(true);
         t.start();
+    }
+
+    private static class Joindre extends IOException { Joindre(String m) { super(m); } }
+
+    /**
+     * Dit laquelle des trois choses manque : le réseau, la console, ou l'OSC.
+     * Un refus de connexion ou un ping qui revient prouve que la console est là.
+     */
+    private String pourquoi(IOException e, String h, int port) {
+        String m = String.valueOf(e.getMessage()).toUpperCase(Locale.ROOT);
+        String osc = "l'OSC y est fermé. Le logiciel Eos doit être lancé ; dans ses réglages réseau, activer « UDP Strings & OSC » sur la bonne carte, "
+            + "puis OSC RX et OSC TX dans Show Control";
+        if (m.contains("REFUSED")) return "l'adresse " + h + " répond, mais refuse le port " + port + " : " + osc;
+        if (m.contains("EPERM") || m.contains("EACCES") || m.contains("NOT PERMITTED")) return "le téléphone bloque l'accès au réseau, VPN actif ?";
+        String ici = reseau == null || !reseau.pret() ? "pas de Wi-Fi sur le téléphone"
+            : "Patch est en " + reseau.ip + "/" + reseau.prefixe;
+        boolean la = false, dehors = false;
+        try {
+            InetAddress a = InetAddress.getByName(h);
+            if (reseau != null && reseau.pret())
+                dehors = !Rdmnet.memeReseau(a.getHostAddress(), reseau.ip, reseau.prefixe);
+            la = a.isReachable(2000);
+        } catch (Exception ignore) { }
+        if (la) return "l'adresse " + h + " répond, mais pas sur le port " + port + " : " + osc;
+        return "rien ne répond en " + h + " (" + ici + (dehors
+            ? "). Ce n'est pas le même réseau que la console : vérifier le Wi-Fi ou le masque"
+            : "). Vérifier que la console est allumée et son adresse dans Shell > Settings > Network. Eos Nomad sur PC : autoriser Eos dans le pare-feu Windows");
     }
 
     private void echec(String m) { message = m; etat = "erreur"; }
@@ -168,6 +199,7 @@ class Eos {
 
     private void ecrire(Lien l, JSONArray lignes) throws Exception {
         total = lignes.length();
+        forme = -1;
         touche(l, "live");
         String live = prefixe(taper(l, "Chan 1", false));
         touche(l, "patch");
@@ -188,18 +220,76 @@ class Eos {
                     l.envoyer(o.getString("osc"), o.optString("texte"));
                     pause(l, 40);
                 } else {
-                    Msg m = taper(l, o.getString("cmd") + " #", true);
+                    boolean adr = o.has("adr");
+                    String cmd = o.getString("cmd");
+                    Msg m = adr ? adresser(l, cmd, o.getInt("c"), o.getInt("p"), o.getInt("adr"), pat)
+                                : taper(l, cmd + " #", true);
                     if (m == null) throw new IOException("la console ne répond plus, arrêt après " + i + " lignes sur " + total);
                     if (!prefixe(m).equals(pat))
                         throw new IOException("la console a quitté l'écran Patch, arrêt après " + i + " lignes sur " + total);
                     String t = m.texte(0);
-                    if (m.entier(1) == 1 || t.contains("Error") || t.contains("Confirm"))
-                        erreurs.put(new JSONObject().put("cmd", o.getString("cmd")).put("reponse", t));
+                    if (refusee(m) || confirme(m))
+                        erreurs.put(new JSONObject().put("cmd", cmd).put("reponse", t));
                 }
                 fait = i + 1;
             }
         } finally { nettoyer(l); }
     }
+
+    /* Selon la langue et la version, l'Eos ne lit pas « At 164 » de la même
+       façon : la console de Rémi, en français, répond « erreur de syntaxe ». On
+       essaie donc plusieurs écritures sur la première adresse, dont l'appui sur
+       les touches, qui ne dépend pas de la langue. Une écriture n'est retenue
+       que si la console, relue, porte bien l'adresse ; elle sert pour la suite. */
+    private static final String[] FORMES = { "At %d", "touches", "@ %d", "Address %d", "At %d/%d" };
+    private int forme = -1;
+
+    private Msg adresser(Lien l, String qui, int c, int p, int adr, String pat) throws Exception {
+        if (forme >= 0) return essayer(l, qui, adr, forme);
+        StringBuilder vu = new StringBuilder();
+        for (int f = 0; f < FORMES.length; f++) {
+            if (stop) throw new IOException("arrêté");
+            Msg m = essayer(l, qui, adr, f);
+            if (m != null && !prefixe(m).equals(pat)) return m;      // l'appelant arrête tout
+            /* Une confirmation demandée prouve que la ligne a été comprise. */
+            if (m != null && !refusee(m) && (confirme(m) || adresseLue(l, c, p) == adr)) { forme = f; return m; }
+            vu.append(vu.length() == 0 ? "" : " | ").append(m == null ? "pas de réponse" : m.texte(0));
+        }
+        throw new IOException("la console refuse toutes les écritures d'adresse, essayées sur « " + qui + " » : " + vu + ".");
+    }
+
+    private Msg essayer(Lien l, String qui, int adr, int f) throws IOException {
+        if (f != 1) return taper(l, qui + " " + (f == 4
+            ? String.format(Locale.ROOT, FORMES[f], (adr - 1) / 512 + 1, (adr - 1) % 512 + 1)
+            : String.format(Locale.ROOT, FORMES[f], adr)) + " #", true);
+        taper(l, qui, false);
+        appui(l, "at");
+        for (char k : String.valueOf(adr).toCharArray()) appui(l, String.valueOf(k));
+        appui(l, "enter");
+        return echo(l, true);
+    }
+
+    /** L'adresse que la console donne à cette partie de circuit, -1 sans réponse. */
+    private int adresseLue(Lien l, int c, int p) throws IOException {
+        pause(l, 100);
+        String la = "/eos/out/get/patch/" + c + "/" + p;
+        l.envoyer("/eos/get/patch/" + c + "/" + p);
+        long fin = System.currentTimeMillis() + 1500;
+        while (System.currentTimeMillis() < fin) {
+            Msg m = l.recevoir(300);
+            if (m == null) continue;
+            if (m.adr.equals(la)) return 0;
+            if (m.adr.startsWith(la + "/list/0/")) return m.entier(5);
+        }
+        return -1;
+    }
+
+    private static boolean refusee(Msg m) {
+        String t = m.texte(0).toLowerCase(Locale.ROOT);
+        return m.entier(1) == 1 || t.contains("error") || t.contains("erreur");
+    }
+
+    private static boolean confirme(Msg m) { return m.texte(0).toLowerCase(Locale.ROOT).contains("confirm"); }
 
     private void nettoyer(Lien l) {
         try {
@@ -209,9 +299,13 @@ class Eos {
     }
 
     private void touche(Lien l, String nom) throws IOException {
+        appui(l, nom);
+        pause(l, 250);
+    }
+
+    private void appui(Lien l, String nom) throws IOException {
         l.envoyer("/eos/user/" + UTILISATEUR + "/key/" + nom, 1f);
         l.envoyer("/eos/user/" + UTILISATEUR + "/key/" + nom, 0f);
-        pause(l, 250);
     }
 
     /** Jette ce qui arrive pendant ms. */
@@ -226,6 +320,10 @@ class Eos {
      */
     private Msg taper(Lien l, String cmd, boolean valide) throws IOException {
         l.envoyer("/eos/user/" + UTILISATEUR + "/newcmd", cmd);
+        return echo(l, valide);
+    }
+
+    private Msg echo(Lien l, boolean valide) throws IOException {
         Msg der = null;
         boolean ko = false;
         long fin = System.currentTimeMillis() + 2000;
@@ -234,7 +332,7 @@ class Eos {
             if (m == null) { if (der != null) break; continue; }
             if (!m.adr.equals(LIGNE)) continue;
             /* Une erreur passagère compte même si un écho propre la suit. */
-            if (valide && (m.entier(1) == 1 || m.texte(0).contains("Error"))) { der = m; ko = true; }
+            if (valide && refusee(m)) { der = m; ko = true; }
             else if (!ko) der = m;
         }
         return der;
