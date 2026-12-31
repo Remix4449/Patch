@@ -13,5 +13,8 @@ Les patchs, le parc et les prêts sont gardés sur le PC
 (%APPDATA%\Patch\stockage.json) et partagés entre le PC et l'iPad.
 Recharger la page sur l'autre écran pour voir les changements faits ailleurs.
 
+Si Q visualiser tourne sur le même PC, un bouton « Retour » en bas à gauche
+ramène à sa page d'accueil.
+
 Carte réseau : Patch choisit d'abord une carte en 2.x.x.x ou 10.x.x.x.
 Pour en imposer une : Patch.bat --ip 192.168.1.20

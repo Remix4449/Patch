@@ -178,6 +178,8 @@ public class Bureau {
      * la page du téléphone est un fichier local.
      */
     static void synchro(HttpExchange x) throws IOException {
+        // HttpServer compare des débuts de chemin : /synchro.js arrive ici aussi, et c'est un fichier.
+        if (!x.getRequestURI().getPath().equals("/synchro")) { fichier(x); return; }
         x.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
         x.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type");
         try {
