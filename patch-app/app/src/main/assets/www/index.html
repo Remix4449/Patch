@@ -927,10 +927,18 @@
   .aj-bas .act.sec{flex:0 0 auto;width:auto;padding:14px 18px}
   .aj-bas .act.ok{flex:1;background:var(--tel)}
   .aj-bas .act.ok:disabled{opacity:.45;cursor:default}
-  .aj-ln{display:flex;align-items:center;gap:6px;background:var(--bg);border:1.5px solid var(--line);
+  .aj-mod{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;padding:6px 6px 6px 12px;
+    border:1.5px solid var(--dmx);border-radius:12px;font:500 13.5px/1.35 var(--body);color:var(--ink)}
+  .aj-mod button{flex:none;min-height:44px;border:0;border-radius:9px;background:var(--sur2);padding:0 12px;
+    font:700 13px/1.1 var(--body);color:var(--ink);cursor:pointer}
+  .aj-ln .ac{flex:1 0 100%;display:flex;padding:0 2px 4px 10px;align-items:center;gap:6px}
+  .aj-ln .plus,.aj-ln .mod{min-height:44px;border:0;border-radius:10px;background:var(--sur2);padding:0 14px;
+    font:700 13.5px/1 var(--body);color:var(--ink2);cursor:pointer}
+  .aj-ln .plus{flex:1;color:var(--tel)}
+  .aj-ln{display:flex;flex-wrap:wrap;align-items:center;gap:6px;background:var(--bg);border:1.5px solid var(--line);
       border-radius:14px;padding:4px 4px 4px 0;margin-bottom:7px}
   .aj-ln.ko{border-color:var(--ko)}
-  .aj-ln .m{flex:1;min-width:0;display:flex;align-items:center;gap:11px;border:0;background:none;
+  .aj-ln .m{flex:1 0 100%;min-width:0;display:flex;align-items:center;gap:11px;border:0;background:none;
       padding:6px 4px 6px 10px;text-align:left;color:var(--ink);cursor:pointer}
   .aj-ln .nb{flex:none;width:40px;height:40px;border-radius:11px;background:var(--sur2);display:grid;place-items:center;
       font:700 16px/1 var(--mono)}
@@ -5467,14 +5475,14 @@ function retirerAppareil(x){
 /* Trois touches : un modèle du parc, une quantité, « Poser ». Le mode,
    l'univers, l'adresse et le repère ont une valeur par défaut qu'on ne touche
    que si besoin — l'ancien tableau demandait cinq champs par ligne. Les
-   appareils posés se montrent ensuite en une carte par groupe, qu'on touche
-   pour la reprendre. Les modes viennent de la bibliothèque, remplie à la main
+   appareils posés se montrent ensuite en une carte par groupe : la toucher en
+   ajoute d'autres du même modèle, « Modifier » reprend le groupe. Les modes viennent de la bibliothèque, remplie à la main
    ou par import GDTF depuis la fiche de l'appareil. */
 function majVoletAjouter(){
   const liste = appareils();
   if(AJ && AJ.e === "regle" && AJ.id && !P.lignes.some(l => l.id === AJ.id)) AJ = null;
   volet.querySelector(".tete h3").textContent = !AJ ? "Ajouter des appareils"
-    : AJ.e === "choix" ? "Quel appareil ?" : courtNom(AJ.app);
+    : AJ.e === "choix" ? "Quel appareil ?" : (AJ.id ? "Modifier · " : "Ajouter · ") + courtNom(AJ.app);
   volet.querySelector(".tete .cpt").textContent = pl(liste.length, "appareil");
   const c = volet.querySelector(".corps");
   /* Un champ encore actif lance son « change » en perdant le focus : on le
@@ -5558,15 +5566,17 @@ function ajChoix(liste){
 }
 
 /* Un modèle déjà dans le patch reprend le mode de son dernier groupe ; la
-   ligne neuve va dans l'univers du dernier appareil, après ce qui s'y trouve. */
-function ajOuvrir(app, liste){
+   ligne neuve va dans l'univers du dernier appareil, après ce qui s'y trouve.
+   Avec un groupe donné, c'est son mode et son univers qu'on reprend. */
+function ajOuvrir(app, liste, groupe){
   const modes = BIB[app] || [];
-  const avant = [...P.lignes].reverse().find(l => l.app === app);
-  const m = avant && (modes.find(x => x.nom === avant.mode) || !modes.length) ? avant : null;
+  const avant = groupe || [...P.lignes].reverse().find(l => l.app === app);
+  const mes = groupe ? liste.filter(x => x.ligne === groupe.id) : liste;
+  const m = avant && (groupe || modes.find(x => x.nom === avant.mode) || !modes.length) ? avant : null;
   AJ = { e:"regle", id:null, app,
          mode:m ? m.mode : modes.length ? modes[0].nom : "",
          ch:m ? m.ch : modes.length ? modes[0].ch : 1,
-         nb:1, u:liste.length ? liste[liste.length - 1].u : 1, adr:null, rep:"", rep0:"" };
+         nb:1, u:mes.length ? mes[mes.length - 1].u : 1, adr:null, rep:"", rep0:"" };
   majVoletAjouter();
 }
 
@@ -5598,7 +5608,9 @@ function ajRegle(liste){
   const nom = courtNom(AJ.app);
 
   const d = el("div", "aj");
-  d.innerHTML = `<div class="aj-qte"><button type="button" class="bt" aria-label="Un de moins">−</button>
+  const gr = AJ.id && P.lignes.find(l => l.id === AJ.id);
+  d.innerHTML = `${gr ? `<div class="aj-mod"><span>Tu modifies <b>${gr.nb} ${esc(courtNom(gr.app))}</b> déjà ${
+      gr.nb > 1 ? "posés" : "posé"}.</span><button type="button">En ajouter plutôt</button></div>` : ""}<div class="aj-qte"><button type="button" class="bt" aria-label="Un de moins">−</button>
       <label><input class="qn" data-focus="aj-nb" inputmode="numeric" value="${nb}" aria-label="Quantité d'appareils">
       <small>${nb > 1 ? "appareils" : "appareil"}</small></label>
       <button type="button" class="bt" aria-label="Un de plus">+</button></div>
@@ -5617,6 +5629,7 @@ function ajRegle(liste){
       <button type="button" class="act ok"${ko || adr == null ? " disabled" : ""}>${
         AJ.id ? "Enregistrer" : `Poser ${nb} ${esc(nom)}`}</button></div>`;
 
+  if(gr) d.querySelector(".aj-mod button").onclick = () => ajOuvrir(gr.app, liste, gr);
   const [moins, plus] = d.querySelectorAll(".aj-qte .bt");
   const qn = d.querySelector(".qn");
   const mettre = v => { AJ.nb = Math.max(1, Math.min(500, v)); majVoletAjouter(); };
@@ -5735,8 +5748,10 @@ function ajRegle(liste){
   return d;
 }
 
-/* 3. Ce qui est posé : une carte par groupe. La toucher la reprend ; ✕ la
-   retire, avec Annuler. Retirer un groupe renumérote les appareils suivants,
+/* 3. Ce qui est posé : une carte par groupe. La toucher ajoute un groupe du
+   même modèle, sans rien changer à celui-ci : dans un volet « Ajouter », c'est
+   ce qu'on attend, et la reprendre modifiait des appareils sans le vouloir.
+   « Modifier » la reprend ; ✕ la retire, avec Annuler. Retirer un groupe renumérote les appareils suivants,
    et leurs circuits les suivent. */
 function ajGroupes(liste){
   const ko = collisions(liste);
@@ -5751,9 +5766,12 @@ function ajGroupes(liste){
           reps.length ? " · " + esc(reps.join(", ")) : ""}</small></span>
         <span class="r">${mes.length ? `<b>U${mes[0].u}·${mes[0].adr}</b>→ ${
           mes[mes.length - 1].u !== mes[0].u ? "U" + mes[mes.length - 1].u + "·" : ""}${mes[mes.length - 1].fin}` : "—"}</span></button>
-      ${enKo ? `<button type="button" class="lib">adresse libre</button>` : ""}
-      <button type="button" class="x" aria-label="Retirer le groupe">✕</button>`;
-    r.querySelector(".m").onclick = () => ajModifier(l, liste);
+      <div class="ac"><button type="button" class="plus">+ En ajouter</button>
+        ${enKo ? `<button type="button" class="lib">adresse libre</button>` : ""}
+        <button type="button" class="mod">Modifier</button>
+        <button type="button" class="x" aria-label="Retirer le groupe">✕</button></div>`;
+    r.querySelector(".m").onclick = r.querySelector(".plus").onclick = () => ajOuvrir(l.app, liste, l);
+    r.querySelector(".mod").onclick = () => ajModifier(l, liste);
     r.querySelector(".x").onclick = () => {
       annulable(`${courtNom(l.app)} retirés`, () =>
         garderCircuits(() => { P.lignes = P.lignes.filter(y => y.id !== l.id); }));
