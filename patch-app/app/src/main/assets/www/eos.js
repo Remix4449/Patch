@@ -134,12 +134,12 @@ function eosLignes(d, lu){
     if(!o.x || !o.x.adr) return;
     const gene = !o.bonType || faire.some(q => q !== o && q.e.adr <= o.x.fin && q.e.adr + q.e.ch > o.x.adr);
     if(!gene) return;
-    out.push({ cmd:`${qui(o.e)} At ${libre}` });
+    out.push({ cmd:qui(o.e), c:o.e.c, p:o.e.p, adr:libre });
     o.parti = true;
     libre += 512;
   });
   faire.forEach(o => { if(!o.bonType) out.push({ cmd:`${qui(o.e)} Type ${o.e.type.join(" ")}` }); });
-  faire.forEach(o => { if(!o.bonne || o.parti) out.push({ cmd:`${qui(o.e)} At ${o.e.adr}` }); });
+  faire.forEach(o => { if(!o.bonne || o.parti) out.push({ cmd:qui(o.e), c:o.e.c, p:o.e.p, adr:o.e.adr }); });
   d.noms.forEach(o => out.push({ osc:`/eos/set/patch/${o.e.c}/label`, texte:o.e.nom }));
   return out;
 }
